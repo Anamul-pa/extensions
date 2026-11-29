@@ -5,6 +5,8 @@ import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
+import java.net.URLDecoder
 
 class DesiDubAnimeProvider : MainAPI() {
 
@@ -26,57 +28,138 @@ class DesiDubAnimeProvider : MainAPI() {
         app.get(url, headers = headers).document
 
     private fun Element.getImageUrl(): String? {
-        val image = selectFirst("img") ?: return null
+        var current: Element? = this
+        var depth = 0
 
-        val source = image.attr("data-src")
-            .ifBlank { image.attr("data-lazy-src") }
-            .ifBlank { image.attr("src") }
+        while (current != null && depth < 6) {
+            val image = current.selectFirst("img")
 
-        return image.absUrl(source)
-            .ifBlank { source }
-            .takeIf { it.startsWith("http") }
+            if (image != null) {
+                val source = image.attr("data-src")
+                    .ifBlank { image.attr("data-lazy-src") }
+                    .ifBlank { image.attr("data-original") }
+                    .ifBlank { image.attr("src") }
+
+                val imageUrl = image.absUrl("data-src")
+                    .ifBlank { image.absUrl("data-lazy-src") }
+                    .ifBlank { image.absUrl("data-original") }
+                    .ifBlank { image.absUrl("src") }
+                    .ifBlank { source }
+
+                if (imageUrl.startsWith("http")) {
+                    return imageUrl
+                }
+            }
+
+            current = current.parent()
+            depth++
+        }
+
+        return null
     }
 
-    private fun Element.toSearchResult(): SearchResponse? {
-        val watchLink = selectFirst("a[href*='/watch/']")
-        val animeLink = selectFirst("a[href*='/anime/']")
+    private fun Element.getRelatedAnimeTitle(): String? {
+        var current: Element? = this
+        var depth = 0
 
-        val linkElement = watchLink ?: animeLink ?: this
+        while (current != null && depth < 8) {
+            val animeLink = current.selectFirst("a[href*='/anime/']")
 
-        val href = linkElement.absUrl("href")
-            .ifBlank { linkElement.attr("href") }
+            if (animeLink != null) {
+                val title = animeLink.attr("title")
+                    .ifBlank { animeLink.text() }
+                    .trim()
+
+                if (title.isNotBlank()) {
+                    return title
+                }
+            }
+
+            val heading = current.selectFirst("h2, h3, h4")
+
+            if (heading != null) {
+                val title = heading.text().trim()
+
+                if (title.isNotBlank()) {
+                    return title
+                }
+            }
+
+            current = current.parent()
+            depth++
+        }
+
+        return null
+    }
+
+    private fun Element.toSearchResult(
+        isEpisode: Boolean = false
+    ): SearchResponse? {
+
+        val href = absUrl("href")
+            .ifBlank { attr("href") }
+
+        if (href.isBlank()) return null
 
         if (
-            !href.contains("/watch/") &&
-            !href.contains("/anime/")
-        ) return null
+            isEpisode && !href.contains("/watch/") ||
+            !isEpisode && !href.contains("/anime/")
+        ) {
+            return null
+        }
 
-        val image = selectFirst("img")
+        val relatedTitle = if (isEpisode) {
+            getRelatedAnimeTitle()
+        } else {
+            null
+        }
 
-        val title = image?.attr("alt")
-            ?.removeSuffix(" poster")
-            ?.removeSuffix(" thumbnail")
-            ?.trim()
-            .orEmpty()
+        val title = attr("title")
             .ifBlank {
-                selectFirst("h2, h3, .anime-title, [title]")
+                selectFirst("h2, h3, h4, .dynamic-name")
                     ?.text()
-                    ?.trim()
                     .orEmpty()
             }
             .ifBlank {
-                linkElement.attr("aria-label")
-                    .removePrefix("Watch ")
-                    .trim()
+                relatedTitle.orEmpty()
             }
             .ifBlank {
-                linkElement.text().trim()
+                text().trim()
             }
+            .ifBlank {
+                href.substringAfterLast("/")
+                    .substringBefore("?")
+                    .replace(Regex("-episode-\\d+.*$", RegexOption.IGNORE_CASE), "")
+                    .replace("-", " ")
+                    .replaceFirstChar { it.uppercase() }
+            }
+            .trim()
 
         if (title.isBlank()) return null
 
+        val finalTitle = if (
+            isEpisode &&
+            relatedTitle != null &&
+            !title.contains("episode", true) &&
+            !title.equals("Watch Now", true)
+        ) {
+            title
+        } else if (isEpisode && relatedTitle != null) {
+            val episodePart = Regex(
+                """(?i)episode[\s\-]*(\d+)"""
+            ).find(href)?.groupValues?.getOrNull(1)
+
+            if (episodePart != null) {
+                "$relatedTitle Episode $episodePart"
+            } else {
+                relatedTitle
+            }
+        } else {
+            title
+        }
+
         return newAnimeSearchResponse(
-            title,
+            finalTitle,
             href,
             TvType.Anime
         ) {
@@ -86,7 +169,7 @@ class DesiDubAnimeProvider : MainAPI() {
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Latest Anime",
-        "$mainUrl/search/?s_orderby=updated&s_order=desc" to "Latest Episodes"
+        "$mainUrl/" to "Latest Episodes"
     )
 
     override suspend fun getMainPage(
@@ -104,23 +187,24 @@ class DesiDubAnimeProvider : MainAPI() {
         val results = mutableListOf<SearchResponse>()
         val seen = mutableSetOf<String>()
 
-        document.select("article.anime-card, .anime-card").forEach { element ->
-            val item = element.toSearchResult() ?: return@forEach
+        val isLatestEpisodes = request.name.equals(
+            "Latest Episodes",
+            ignoreCase = true
+        )
+
+        val selector = if (isLatestEpisodes) {
+            "a[href*='/watch/']"
+        } else {
+            "a[href*='/anime/']"
+        }
+
+        document.select(selector).forEach { element ->
+            val item = element.toSearchResult(isLatestEpisodes)
+                ?: return@forEach
 
             if (seen.add(item.url)) {
                 results.add(item)
             }
-        }
-
-        if (results.isEmpty()) {
-            document.select("a[href*='/watch/'], a[href*='/anime/']")
-                .forEach { element ->
-                    val item = element.toSearchResult() ?: return@forEach
-
-                    if (seen.add(item.url)) {
-                        results.add(item)
-                    }
-                }
         }
 
         return newHomePageResponse(
@@ -131,7 +215,7 @@ class DesiDubAnimeProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val encoded = java.net.URLEncoder.encode(
+        val encoded = URLEncoder.encode(
             query.trim(),
             "UTF-8"
         )
@@ -143,23 +227,13 @@ class DesiDubAnimeProvider : MainAPI() {
         val results = mutableListOf<SearchResponse>()
         val seen = mutableSetOf<String>()
 
-        document.select("article.anime-card, .anime-card").forEach { element ->
-            val item = element.toSearchResult() ?: return@forEach
+        document.select("a[href*='/anime/']").forEach { element ->
+            val item = element.toSearchResult()
+                ?: return@forEach
 
             if (seen.add(item.url)) {
                 results.add(item)
             }
-        }
-
-        if (results.isEmpty()) {
-            document.select("a[href*='/watch/'], a[href*='/anime/']")
-                .forEach { element ->
-                    val item = element.toSearchResult() ?: return@forEach
-
-                    if (seen.add(item.url)) {
-                        results.add(item)
-                    }
-                }
         }
 
         return results
@@ -187,9 +261,13 @@ class DesiDubAnimeProvider : MainAPI() {
             .selectFirst(".anime-featured img")
             ?.let { image ->
                 val source = image.attr("data-src")
+                    .ifBlank { image.attr("data-lazy-src") }
                     .ifBlank { image.attr("src") }
 
-                image.absUrl(source).ifBlank { source }
+                image.absUrl("data-src")
+                    .ifBlank { image.absUrl("data-lazy-src") }
+                    .ifBlank { image.absUrl("src") }
+                    .ifBlank { source }
             }
             ?.takeIf { it.startsWith("http") }
             ?: document
@@ -208,7 +286,7 @@ class DesiDubAnimeProvider : MainAPI() {
             .distinct()
 
         val episodeElements = document.select(
-            ".episode-list-item[href], .episode-list a[href*='/watch/']"
+            ".episode-list-item[href], .episode-list a[href*='/watch/'], a[href*='/watch/']"
         )
 
         val seenEpisodes = mutableSetOf<String>()
@@ -231,6 +309,13 @@ class DesiDubAnimeProvider : MainAPI() {
                     .selectFirst(".episode-list-item-number")
                     ?.text()
                     ?.trim()
+                    ?.toIntOrNull()
+                ?: Regex(
+                    """(?i)episode[\s\-:]*(\d+)"""
+                )
+                    .find(episodeUrl)
+                    ?.groupValues
+                    ?.getOrNull(1)
                     ?.toIntOrNull()
 
             val episodeTitle = element
@@ -324,7 +409,6 @@ class DesiDubAnimeProvider : MainAPI() {
     ): Boolean {
 
         val document = getDocument(data)
-
         val embedLinks = linkedMapOf<String, String>()
 
         document
