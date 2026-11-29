@@ -181,7 +181,7 @@ class DesiDubAnimeProvider : MainAPI() {
             ?: document
                 .selectFirst("meta[property=og:title]")
                 ?.attr("content")
-                ?: return null
+            ?: return null
 
         val poster = document
             .selectFirst(".anime-featured img")
@@ -249,7 +249,7 @@ class DesiDubAnimeProvider : MainAPI() {
 
                 this.episode = number
             }
-        }
+        }.toMutableList()
 
         if (episodes.isEmpty() && url.contains("/watch/")) {
             val episodeNumber = Regex(
@@ -374,4 +374,3 @@ class DesiDubAnimeProvider : MainAPI() {
         return found
     }
 }
-
