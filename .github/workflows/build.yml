@@ -1,4 +1,3 @@
-
 name: Build
 
 on:
@@ -12,6 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,7 +28,26 @@ jobs:
       - name: Build Extensions
         run: |
           chmod +x gradlew
-          ./gradlew :NovaHdProvider:make :FlaxferProvider:make :HindiDubAnime:make :DesiDubAnime:make
+
+          for attempt in 1 2 3 4 5; do
+            echo "Build attempt $attempt of 5"
+
+            if ./gradlew --no-configuration-cache \
+              :NovaHdProvider:make \
+              :FlaxferProvider:make \
+              :HindiDubAnime:make \
+              :DesiDubAnime:make; then
+              exit 0
+            fi
+
+            if [ "$attempt" -eq 5 ]; then
+              echo "Build failed after 5 attempts"
+              exit 1
+            fi
+
+            echo "Waiting 30 seconds before retry..."
+            sleep 30
+          done
 
       - name: Checkout builds branch
         uses: actions/checkout@v4
