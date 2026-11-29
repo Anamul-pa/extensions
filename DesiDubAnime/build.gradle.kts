@@ -1,15 +1,26 @@
 
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
 version = 1
 
+android {
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+}
+
+tasks.withType<KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_11)
+    }
+}
+
 cloudstream {
+    description = "DesiDubAnime Hindi Dubbed Anime Provider"
     language = "hi"
-    description = "DesiDubAnime CloudStream Extension"
     authors = listOf("Anamul")
     status = 1
     tvTypes = listOf("Anime")
-    iconUrl = "https://www.desidubanime.me/favicon.ico"
-}
-
-dependencies {
-    implementation(project(":"))
 }
