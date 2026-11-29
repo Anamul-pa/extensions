@@ -1,6 +1,6 @@
-
 package com.hindidubanime
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
@@ -250,6 +250,35 @@ class HindiDubAnimeProvider : MainAPI() {
         }
     }
 
+    private fun decodeEmbedId(value: String): Pair<String, String>? {
+        return try {
+            val parts = value.split(":", limit = 2)
+
+            if (parts.size != 2) return null
+
+            val server = String(
+                Base64.decode(parts[0], Base64.DEFAULT),
+                Charsets.UTF_8
+            )
+
+            val url = String(
+                Base64.decode(parts[1], Base64.DEFAULT),
+                Charsets.UTF_8
+            )
+
+            if (
+                server.isBlank() ||
+                !(url.startsWith("https://") || url.startsWith("http://"))
+            ) {
+                return null
+            }
+
+            Pair(server, url)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -257,7 +286,54 @@ class HindiDubAnimeProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
 
-        // Playback extraction intentionally disabled.
-        return false
+        val document = getDocument(data)
+        val embedLinks = linkedMapOf<String, String>()
+
+        document.selectFirst(".episode-player-box iframe[src]")
+            ?.let { iframe ->
+                val iframeUrl = iframe.absUrl("src")
+                    .ifBlank { iframe.attr("src") }
+
+                if (
+                    iframeUrl.startsWith("https://") ||
+                    iframeUrl.startsWith("http://")
+                ) {
+                    embedLinks["Selected Server"] = iframeUrl
+                }
+            }
+
+        document.select("[data-embed-id]").forEach { element ->
+
+            val encoded = element.attr("data-embed-id")
+            val decoded = decodeEmbedId(encoded)
+                ?: return@forEach
+
+            embedLinks[decoded.first] = decoded.second
+        }
+
+        if (embedLinks.isEmpty()) {
+            return false
+        }
+
+        var found = false
+
+        embedLinks.forEach { (_, embedUrl) ->
+
+            try {
+                val result = loadExtractor(
+                    embedUrl,
+                    data,
+                    subtitleCallback,
+                    callback
+                )
+
+                if (result) {
+                    found = true
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        return found
     }
 }
