@@ -1,3 +1,4 @@
+
 package com.hindidubanime
 
 import com.lagradost.cloudstream3.*
@@ -7,15 +8,10 @@ import org.jsoup.nodes.Element
 class HindiDubAnimeProvider : MainAPI() {
 
     override var mainUrl = "https://hindidubanime.com"
-
     override var name = "HindiDubAnime"
-
     override var lang = "hi"
-
     override val hasMainPage = true
-
     override val hasQuickSearch = false
-
     override val supportedTypes = setOf(TvType.Anime)
 
     private val headers = mapOf(
@@ -43,9 +39,7 @@ class HindiDubAnimeProvider : MainAPI() {
         }
 
     private fun Element.toAnimeSearch(): SearchResponse? {
-
-        val href = absUrl("href")
-            .ifBlank { attr("href") }
+        val href = absUrl("href").ifBlank { attr("href") }
 
         if (!href.contains("/anime/")) return null
 
@@ -66,11 +60,11 @@ class HindiDubAnimeProvider : MainAPI() {
                 selectFirst("[data-nt-title]")?.text().orEmpty()
             }
             .ifBlank {
-                img?.attr("alt")
-                    ?.removeSuffix(" thumbnail")
-                    .orEmpty()
+                img?.attr("alt")?.removeSuffix(" thumbnail").orEmpty()
             }
-            .ifBlank { text() }
+            .ifBlank {
+                text()
+            }
             .trim()
 
         if (title.isBlank()) return null
@@ -80,15 +74,11 @@ class HindiDubAnimeProvider : MainAPI() {
                 .ifBlank { it.attr("data-lazy-src") }
                 .ifBlank { it.attr("src") }
 
-            it.absUrl(source)
-                .ifBlank { source }
+            it.absUrl(source).ifBlank { source }
                 .takeIf { value -> value.startsWith("http") }
         }
 
-        return newAnimeSearchResponse(
-            title,
-            href
-        ) {
+        return newAnimeSearchResponse(title, href) {
             this.posterUrl = poster
         }
     }
@@ -109,16 +99,11 @@ class HindiDubAnimeProvider : MainAPI() {
         }
 
         val document = getDocument(url)
-
         val results = mutableListOf<SearchResponse>()
         val seen = mutableSetOf<String>()
 
-        document.select(
-            "a[href*='/anime/']"
-        ).forEach { element ->
-
-            val item = element.toAnimeSearch()
-                ?: return@forEach
+        document.select("a[href*='/anime/']").forEach { element ->
+            val item = element.toAnimeSearch() ?: return@forEach
 
             if (seen.add(item.url)) {
                 results.add(item)
@@ -132,28 +117,20 @@ class HindiDubAnimeProvider : MainAPI() {
         )
     }
 
-    override suspend fun search(
-        query: String
-    ): List<SearchResponse> {
+    override suspend fun search(query: String): List<SearchResponse> {
 
         val encoded = java.net.URLEncoder.encode(
             query.trim(),
             "UTF-8"
         )
 
-        val document = getDocument(
-            "$mainUrl/?s=$encoded"
-        )
+        val document = getDocument("$mainUrl/?s=$encoded")
 
         val results = mutableListOf<SearchResponse>()
         val seen = mutableSetOf<String>()
 
-        document.select(
-            "a[href*='/anime/']"
-        ).forEach { element ->
-
-            val item = element.toAnimeSearch()
-                ?: return@forEach
+        document.select("a[href*='/anime/']").forEach { element ->
+            val item = element.toAnimeSearch() ?: return@forEach
 
             if (seen.add(item.url)) {
                 results.add(item)
@@ -163,44 +140,43 @@ class HindiDubAnimeProvider : MainAPI() {
         return results
     }
 
-    override suspend fun load(
-        url: String
-    ): LoadResponse? {
+    override suspend fun load(url: String): LoadResponse? {
 
         val document = getDocument(url)
 
-        val title = document.selectFirst(
-            ".anime-data h4 a, h1"
-        )?.text()?.trim()
-            ?: document.selectFirst(
-                "meta[property=og:title]"
-            )?.attr("content")
+        val title = document
+            .selectFirst(".anime-data h4 a, h1")
+            ?.text()
+            ?.trim()
+            ?: document
+                .selectFirst("meta[property=og:title]")
+                ?.attr("content")
             ?: return null
 
-        val poster = document.selectFirst(
-            ".anime-featured img"
-        )?.let {
-            it.absUrl("src")
-                .ifBlank { it.attr("src") }
-        }?.takeIf { it.startsWith("http") }
-            ?: document.selectFirst(
-                "meta[property=og:image]"
-            )?.attr("content")
+        val poster = document
+            .selectFirst(".anime-featured img")
+            ?.let {
+                it.absUrl("src").ifBlank { it.attr("src") }
+            }
+            ?.takeIf { it.startsWith("http") }
+            ?: document
+                .selectFirst("meta[property=og:image]")
+                ?.attr("content")
 
-        val plot = document.selectFirst(
-            "[data-synopsis]"
-        )?.text()?.trim()
-            ?: document.selectFirst(
-                ".anime-synopsis"
-            )?.text()?.trim()
+        val plot = document
+            .selectFirst("[data-synopsis]")
+            ?.text()
+            ?.trim()
+            ?: document
+                .selectFirst(".anime-synopsis")
+                ?.text()
+                ?.trim()
 
-        val tags = document.select(
-            ".anime-data a[href*='/tag/']"
-        ).map {
-            it.text().trim()
-        }.filter {
-            it.isNotBlank()
-        }.distinct()
+        val tags = document
+            .select(".anime-data a[href*='/tag/']")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 
         val episodeElements = document.select(
             ".swiper-episode-anime a[href*='/watch/']"
@@ -216,22 +192,28 @@ class HindiDubAnimeProvider : MainAPI() {
 
         val episodes = allEpisodes.mapNotNull { element ->
 
-            val episodeUrl = element.absUrl("href")
+            val episodeUrl = element
+                .absUrl("href")
                 .ifBlank { element.attr("href") }
 
             if (
                 !episodeUrl.contains("/watch/") ||
                 !seenEpisodes.add(episodeUrl)
-            ) return@mapNotNull null
+            ) {
+                return@mapNotNull null
+            }
 
-            val episodeTitle = element.attr("title")
+            val episodeTitle = element
+                .attr("title")
                 .ifBlank { element.text() }
                 .trim()
 
             val episodeNumber = Regex(
                 """(?i)(?:episode|ep)[\s\-:]*(\d+)"""
-            ).find(episodeTitle)
-                ?.groupValues?.getOrNull(1)
+            )
+                .find(episodeTitle)
+                ?.groupValues
+                ?.getOrNull(1)
                 ?.toIntOrNull()
 
             newEpisode(episodeUrl) {
@@ -241,8 +223,13 @@ class HindiDubAnimeProvider : MainAPI() {
 
                 this.episode = episodeNumber
 
-                this.posterUrl = element.selectFirst("img")
-                    ?.let { it.absUrl("src") }
+                this.posterUrl = element
+                    .selectFirst("img")
+                    ?.let {
+                        it.absUrl("src").ifBlank {
+                            it.attr("src")
+                        }
+                    }
                     ?.takeIf { it.startsWith("http") }
             }
         }
@@ -250,12 +237,16 @@ class HindiDubAnimeProvider : MainAPI() {
         return newAnimeLoadResponse(
             title,
             url,
-            TvType.Anime,
-            episodes
+            TvType.Anime
         ) {
             this.posterUrl = poster
             this.plot = plot
             this.tags = tags
+
+            addEpisodes(
+                DubStatus.Dubbed,
+                episodes
+            )
         }
     }
 
@@ -266,10 +257,7 @@ class HindiDubAnimeProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
 
-        // Playback extraction is intentionally disabled.
-        // Catalog, search, details and episode indexing
-        // are handled independently.
-
+        // Playback extraction intentionally disabled.
         return false
     }
 }
