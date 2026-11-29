@@ -40,5 +40,19 @@
     "description": "HindiDubAnime Hindi Anime Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/HindiDubAnime.cs3",
     "name": "HindiDubAnime"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "hi",
+    "authors": ["Anamul"],
+    "tvTypes": ["Anime"],
+    "version": 1,
+    "internalName": "DesiDubAnime",
+    "description": "DesiDubAnime Hindi Dubbed Anime Provider",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/DesiDubAnime.cs3",
+    "name": "DesiDubAnime"
   }
 ]
