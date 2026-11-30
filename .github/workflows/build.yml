@@ -35,8 +35,7 @@ jobs:
             if ./gradlew --no-configuration-cache \
               :NovaHdProvider:make \
               :FlaxferProvider:make \
-              :HindiDubAnime:make \
-              :FlixerProvider:make; then
+              :HindiDubAnime:make; then
               exit 0
             fi
 
@@ -62,7 +61,6 @@ jobs:
           cp -f NovaHdProvider/build/*.cs3 temp_builds/ || true
           cp -f FlaxferProvider/build/*.cs3 temp_builds/ || true
           cp -f HindiDubAnime/build/*.cs3 temp_builds/ || true
-          cp -f FlixerProvider/build/*.cs3 temp_builds/ || true
 
           cat << 'EOF' > temp_builds/plugins.json
           [
@@ -107,20 +105,6 @@ jobs:
               "description": "HindiDubAnime Hindi Anime Provider",
               "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/HindiDubAnime.cs3",
               "name": "HindiDubAnime"
-            },
-            {
-              "apiVersion": 1,
-              "repositoryUrl": "https://github.com/Anamul-pa/extensions",
-              "fileSize": 10000,
-              "status": 1,
-              "language": "en",
-              "authors": ["Anamul"],
-              "tvTypes": ["Movie", "TvSeries"],
-              "version": 1,
-              "internalName": "FlixerProvider",
-              "description": "Flixer Movies and TV Series Provider",
-              "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/FlixerProvider.cs3",
-              "name": "FlixerProvider"
             }
           ]
           EOF
@@ -133,7 +117,7 @@ jobs:
           git add .
 
           if ! git diff --cached --quiet; then
-            git commit -m "Build all extensions"
+            git commit -m "Build remaining extensions"
           fi
 
           git push origin HEAD:builds
