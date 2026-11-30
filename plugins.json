@@ -1,0 +1,44 @@
+[
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "en",
+    "authors": ["Anamul"],
+    "tvTypes": ["Movie", "TvSeries"],
+    "version": 1,
+    "internalName": "NovaHdProvider",
+    "description": "NovaHD Movies and TV Series Provider",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/NovaHdProvider.cs3",
+    "name": "NovaHdProvider"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "en",
+    "authors": ["Anamul"],
+    "tvTypes": ["Movie", "TvSeries", "Anime"],
+    "version": 1,
+    "internalName": "FlaxferProvider",
+    "description": "Flaxfer Movies, TV Shows and Anime Provider",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/FlaxferProvider.cs3",
+    "name": "FlaxferProvider"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "hi",
+    "authors": ["Anamul"],
+    "tvTypes": ["Anime"],
+    "version": 1,
+    "internalName": "HindiDubAnime",
+    "description": "HindiDubAnime Hindi Anime Provider",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/HindiDubAnime.cs3",
+    "name": "HindiDubAnime"
+  }
+]
