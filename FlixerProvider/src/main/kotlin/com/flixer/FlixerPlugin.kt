@@ -1,11 +1,11 @@
 package com.flixer
 
 import android.content.Context
+import com.lagradost.cloudstream3.APIWrapper
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
-import com.lagradost.cloudstream3.plugins.Plugin
 
 @CloudstreamPlugin
-class FlixerPlugin : Plugin() {
+class FlixerPlugin : APIWrapper() {
     override fun load(context: Context) {
         registerMainAPI(FlixerProvider())
     }
