@@ -1,6 +1,7 @@
+
 {
-  "name": "Anamul Custom Repo",
-  "description": "Custom CloudStream Extensions",
+  "name": "Anamul CloudStream Repository",
+  "description": "Anamul's CloudStream extensions",
   "manifestVersion": 1,
   "pluginLists": [
     "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/plugins.json"
