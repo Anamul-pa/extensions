@@ -1,4 +1,3 @@
-
 [
   {
     "apiVersion": 1,
@@ -6,8 +5,13 @@
     "fileSize": 10000,
     "status": 1,
     "language": "en",
-    "authors": ["Anamul"],
-    "tvTypes": ["Movie", "TvSeries"],
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries"
+    ],
     "version": 1,
     "internalName": "NovaHdProvider",
     "description": "NovaHD Movies and TV Series Provider",
@@ -20,8 +24,14 @@
     "fileSize": 10000,
     "status": 1,
     "language": "en",
-    "authors": ["Anamul"],
-    "tvTypes": ["Movie", "TvSeries", "Anime"],
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries",
+      "Anime"
+    ],
     "version": 1,
     "internalName": "FlaxferProvider",
     "description": "Flaxfer Movies, TV Shows and Anime Provider",
@@ -34,8 +44,12 @@
     "fileSize": 10000,
     "status": 1,
     "language": "hi",
-    "authors": ["Anamul"],
-    "tvTypes": ["Anime"],
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Anime"
+    ],
     "version": 1,
     "internalName": "HindiDubAnime",
     "description": "HindiDubAnime Hindi Anime Provider",
@@ -48,12 +62,36 @@
     "fileSize": 10000,
     "status": 1,
     "language": "en",
-    "authors": ["Anamul"],
-    "tvTypes": ["Movie", "TvSeries"],
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries"
+    ],
     "version": 1,
     "internalName": "TMDBEmbedProvider",
     "description": "TMDB Embed API Movies and TV Series Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/TMDBEmbedProvider.cs3",
     "name": "TMDB Embed"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "en",
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries"
+    ],
+    "version": 1,
+    "internalName": "VidSrcProvider",
+    "description": "VidSrc Movies and TV Shows Provider (Embed test)",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/VidSrcProvider.cs3",
+    "name": "VidSrc"
   }
 ]
