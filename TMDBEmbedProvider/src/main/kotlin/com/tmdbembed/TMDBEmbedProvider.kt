@@ -443,7 +443,7 @@ class TMDBEmbedProvider : MainAPI() {
 
                 val provider = getString(stream, "provider") ?: "Stream ${i + 1}"
                 val qualityText = getString(stream, "quality") ?: ""
-                val quality = Regex("(\\\\d{3,4})")
+                val quality = Regex("(\\d{3,4})")
                     .find(qualityText)
                     ?.groupValues
                     ?.getOrNull(1)
@@ -541,3 +541,4 @@ class TMDBEmbedProvider : MainAPI() {
             false
         }
     }
+}
