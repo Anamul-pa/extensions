@@ -25,6 +25,7 @@ class TMDBEmbedProvider : MainAPI() {
 
     private fun poster(path: String?): String? {
         if (path.isNullOrBlank()) return null
+
         return if (path.startsWith("http")) {
             path
         } else {
@@ -34,6 +35,7 @@ class TMDBEmbedProvider : MainAPI() {
 
     private fun backdrop(path: String?): String? {
         if (path.isNullOrBlank()) return null
+
         return if (path.startsWith("http")) {
             path
         } else {
@@ -73,6 +75,12 @@ class TMDBEmbedProvider : MainAPI() {
 
         val mediaType = getString(json, "media_type")
             ?: defaultType
+            ?: return null
+
+        if (
+            !mediaType.equals("movie", true) &&
+            !mediaType.equals("tv", true)
+        ) return null
 
         val movie = mediaType.equals("movie", true)
         val title = getTitle(json)
@@ -106,7 +114,6 @@ class TMDBEmbedProvider : MainAPI() {
         }
     }
 
-    // Homepage categories
     override val mainPage = mainPageOf(
         "$mainUrl/api/tmdb/list?category=trending" to "Trending This Week",
         "$mainUrl/api/tmdb/list?category=popular-movies" to "Popular Movies",
@@ -115,17 +122,12 @@ class TMDBEmbedProvider : MainAPI() {
         "$mainUrl/api/tmdb/list?category=top-rated-tv" to "Top Rated TV Shows"
     )
 
-    // Homepage list loader
     override suspend fun getMainPage(
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
 
-        val separator = if (request.data.contains("?")) {
-            "&"
-        } else {
-            "?"
-        }
+        val separator = if (request.data.contains("?")) "&" else "?"
 
         val targetUrl = if (page > 1) {
             "${request.data}${separator}page=$page"
@@ -167,8 +169,7 @@ class TMDBEmbedProvider : MainAPI() {
             val items = mutableListOf<SearchResponse>()
 
             for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i)
-                    ?: continue
+                val item = results.optJSONObject(i) ?: continue
 
                 val result = searchItem(
                     item,
@@ -181,13 +182,8 @@ class TMDBEmbedProvider : MainAPI() {
             newHomePageResponse(
                 request.name,
                 items,
-                hasNext = json.optInt(
-                    "page",
-                    page
-                ) < json.optInt(
-                    "totalPages",
-                    page
-                )
+                hasNext = json.optInt("page", page) <
+                    json.optInt("totalPages", page)
             )
 
         } catch (_: Exception) {
@@ -198,96 +194,196 @@ class TMDBEmbedProvider : MainAPI() {
         }
     }
 
-    // Search
     override suspend fun search(
         query: String
     ): List<SearchResponse> {
 
         if (query.isBlank()) return emptyList()
 
-        val encoded = URLEncoder.encode(
-            query.trim(),
-            "UTF-8"
-        )
+        return try {
+            val encoded = URLEncoder.encode(
+                query.trim(),
+                "UTF-8"
+            )
 
-        val response = app.get(
-            "$mainUrl/api/tmdb/search?query=$encoded"
-        )
+            val response = app.get(
+                "$mainUrl/api/tmdb/search?query=$encoded"
+            )
 
-        val json = JSONObject(response.text)
+            val json = JSONObject(response.text)
 
-        if (!json.optBoolean("success")) {
-            return emptyList()
+            if (!json.optBoolean("success")) {
+                return emptyList()
+            }
+
+            val results = json.optJSONArray("results")
+                ?: return emptyList()
+
+            val items = mutableListOf<SearchResponse>()
+
+            for (i in 0 until results.length()) {
+                val item = results.optJSONObject(i) ?: continue
+
+                val result = searchItem(item) ?: continue
+                items.add(result)
+            }
+
+            items
+
+        } catch (_: Exception) {
+            emptyList()
         }
-
-        val results = json.optJSONArray("results")
-            ?: return emptyList()
-
-        val items = mutableListOf<SearchResponse>()
-
-        for (i in 0 until results.length()) {
-            val item = results.optJSONObject(i)
-                ?: continue
-
-            val result = searchItem(item)
-                ?: continue
-
-            items.add(result)
-        }
-
-        return items
     }
 
-    // Movie and TV details
     override suspend fun load(
         url: String
     ): LoadResponse? {
 
-        val movie = url.contains("/movie/")
+        return try {
+            val movie = url.contains("/movie/")
 
-        val id = url.substringAfterLast("/")
-            .toIntOrNull() ?: return null
+            val id = url.substringAfterLast("/")
+                .toIntOrNull() ?: return null
 
-        val endpoint = if (movie) {
-            "$mainUrl/api/tmdb/movie/$id"
-        } else {
-            "$mainUrl/api/tmdb/tv/$id"
-        }
+            val endpoint = if (movie) {
+                "$mainUrl/api/tmdb/movie/$id"
+            } else {
+                "$mainUrl/api/tmdb/tv/$id"
+            }
 
-        val response = app.get(endpoint)
-        val json = JSONObject(response.text)
+            val response = app.get(endpoint)
+            val json = JSONObject(response.text)
 
-        if (!json.optBoolean("success")) {
-            return null
-        }
+            if (!json.optBoolean("success")) {
+                return null
+            }
 
-        val title = getTitle(json)
+            val title = getTitle(json)
 
-        val posterUrl = poster(
-            getString(json, "poster_path")
-        )
+            val posterUrl = poster(
+                getString(json, "poster_path")
+            )
 
-        val backgroundUrl = backdrop(
-            getString(json, "backdrop_path")
-        )
+            val backgroundUrl = backdrop(
+                getString(json, "backdrop_path")
+            )
 
-        val overview = getString(json, "overview")
+            val overview = getString(json, "overview")
 
-        val year = getDate(json)
-            ?.take(4)
-            ?.toIntOrNull()
+            val year = getDate(json)
+                ?.take(4)
+                ?.toIntOrNull()
 
-        val rating = json.optDouble(
-            "vote_average",
-            0.0
-        )
+            val rating = json.optDouble(
+                "vote_average",
+                0.0
+            )
 
-        if (movie) {
-            return newMovieLoadResponse(
+            if (movie) {
+                return newMovieLoadResponse(
+                    title,
+                    url,
+                    TvType.Movie,
+                    id.toString()
+                ) {
+                    this.posterUrl = posterUrl
+                    this.backgroundPosterUrl = backgroundUrl
+                    this.plot = overview
+                    this.year = year
+
+                    if (rating > 0) {
+                        this.score = Score.from10(rating)
+                    }
+                }
+            }
+
+            val episodes = mutableListOf<Episode>()
+
+            val seasons = json.optJSONArray("seasons")
+                ?: JSONArray()
+
+            for (i in 0 until seasons.length()) {
+
+                val seasonItem = seasons.optJSONObject(i)
+                    ?: continue
+
+                val seasonNumber = seasonItem.optInt(
+                    "season_number",
+                    -1
+                )
+
+                if (seasonNumber <= 0) continue
+
+                try {
+                    val seasonResponse = app.get(
+                        "$mainUrl/api/tmdb/tv/$id/season/$seasonNumber"
+                    )
+
+                    val seasonJson = JSONObject(
+                        seasonResponse.text
+                    )
+
+                    if (!seasonJson.optBoolean("success")) {
+                        continue
+                    }
+
+                    val episodeList =
+                        seasonJson.optJSONArray("episodes")
+                            ?: continue
+
+                    for (j in 0 until episodeList.length()) {
+
+                        val episodeItem =
+                            episodeList.optJSONObject(j)
+                                ?: continue
+
+                        val episodeNumber = episodeItem.optInt(
+                            "episode_number",
+                            0
+                        )
+
+                        if (episodeNumber <= 0) continue
+
+                        val episodeName = getString(
+                            episodeItem,
+                            "name"
+                        ) ?: "Episode $episodeNumber"
+
+                        val episodeOverview = getString(
+                            episodeItem,
+                            "overview"
+                        )
+
+                        val stillPath = poster(
+                            getString(
+                                episodeItem,
+                                "still_path"
+                            )
+                        ) ?: posterUrl
+
+                        episodes.add(
+                            newEpisode(
+                                "$id|$seasonNumber|$episodeNumber"
+                            ) {
+                                this.name = episodeName
+                                this.season = seasonNumber
+                                this.episode = episodeNumber
+                                this.description = episodeOverview
+                                this.posterUrl = stillPath
+                            }
+                        )
+                    }
+
+                } catch (_: Exception) {
+                    continue
+                }
+            }
+
+            newTvSeriesLoadResponse(
                 title,
                 url,
-                TvType.Movie,
-                id.toString()
+                TvType.TvSeries,
+                episodes
             ) {
                 this.posterUrl = posterUrl
                 this.backgroundPosterUrl = backgroundUrl
@@ -298,104 +394,12 @@ class TMDBEmbedProvider : MainAPI() {
                     this.score = Score.from10(rating)
                 }
             }
-        }
 
-        val episodes = mutableListOf<Episode>()
-
-        val seasons = json.optJSONArray("seasons")
-            ?: JSONArray()
-
-        for (i in 0 until seasons.length()) {
-
-            val seasonItem = seasons.optJSONObject(i)
-                ?: continue
-
-            val seasonNumber = seasonItem.optInt(
-                "season_number",
-                -1
-            )
-
-            if (seasonNumber <= 0) continue
-
-            try {
-                val seasonResponse = app.get(
-                    "$mainUrl/api/tmdb/tv/$id/season/$seasonNumber"
-                )
-
-                val seasonJson = JSONObject(
-                    seasonResponse.text
-                )
-
-                val episodeList =
-                    seasonJson.optJSONArray("episodes")
-                        ?: continue
-
-                for (j in 0 until episodeList.length()) {
-
-                    val episodeItem =
-                        episodeList.optJSONObject(j)
-                            ?: continue
-
-                    val episodeNumber = episodeItem.optInt(
-                        "episode_number",
-                        0
-                    )
-
-                    if (episodeNumber <= 0) continue
-
-                    val episodeName = getString(
-                        episodeItem,
-                        "name"
-                    ) ?: "Episode $episodeNumber"
-
-                    val episodeOverview = getString(
-                        episodeItem,
-                        "overview"
-                    )
-
-                    val stillPath = poster(
-                        getString(
-                            episodeItem,
-                            "still_path"
-                        )
-                    ) ?: posterUrl
-
-                    episodes.add(
-                        newEpisode(
-                            "$id|$seasonNumber|$episodeNumber"
-                        ) {
-                            this.name = episodeName
-                            this.season = seasonNumber
-                            this.episode = episodeNumber
-                            this.description = episodeOverview
-                            this.posterUrl = stillPath
-                        }
-                    )
-                }
-
-            } catch (_: Exception) {
-                continue
-            }
-        }
-
-        return newTvSeriesLoadResponse(
-            title,
-            url,
-            TvType.TvSeries,
-            episodes
-        ) {
-            this.posterUrl = posterUrl
-            this.backgroundPosterUrl = backgroundUrl
-            this.plot = overview
-            this.year = year
-
-            if (rating > 0) {
-                this.score = Score.from10(rating)
-            }
+        } catch (_: Exception) {
+            null
         }
     }
 
-    // Stream links
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -404,7 +408,6 @@ class TMDBEmbedProvider : MainAPI() {
     ): Boolean {
 
         val parts = data.split("|")
-
         if (parts.isEmpty()) return false
 
         val id = parts[0].toIntOrNull()
