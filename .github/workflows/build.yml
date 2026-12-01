@@ -1,3 +1,4 @@
+
 name: Build
 
 on:
@@ -35,8 +36,9 @@ jobs:
             if ./gradlew --no-configuration-cache \
               :NovaHdProvider:make \
               :FlaxferProvider:make \
-              :HindiDubAnime:make; then
-              exit 0
+              :HindiDubAnime:make \
+              :TMDBEmbedProvider:make; then
+              break
             fi
 
             if [ "$attempt" -eq 5 ]; then
@@ -54,61 +56,17 @@ jobs:
           ref: builds
           path: temp_builds
 
-      - name: Copy CS3 and Generate plugins.json
+      - name: Copy CS3 and plugins.json
         run: |
-          rm -f temp_builds/*.cs3
+          cp -f NovaHdProvider/build/*.cs3 temp_builds/
+          cp -f FlaxferProvider/build/*.cs3 temp_builds/
+          cp -f HindiDubAnime/build/*.cs3 temp_builds/
+          cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
 
-          cp -f NovaHdProvider/build/*.cs3 temp_builds/ || true
-          cp -f FlaxferProvider/build/*.cs3 temp_builds/ || true
-          cp -f HindiDubAnime/build/*.cs3 temp_builds/ || true
+          cp -f plugins.json temp_builds/plugins.json
 
-          cat << 'EOF' > temp_builds/plugins.json
-          [
-            {
-              "apiVersion": 1,
-              "repositoryUrl": "https://github.com/Anamul-pa/extensions",
-              "fileSize": 10000,
-              "status": 1,
-              "language": "en",
-              "authors": ["Anamul"],
-              "tvTypes": ["Movie", "TvSeries"],
-              "version": 1,
-              "internalName": "NovaHdProvider",
-              "description": "NovaHD Movies and TV Series Provider",
-              "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/NovaHdProvider.cs3",
-              "name": "NovaHdProvider"
-            },
-            {
-              "apiVersion": 1,
-              "repositoryUrl": "https://github.com/Anamul-pa/extensions",
-              "fileSize": 10000,
-              "status": 1,
-              "language": "en",
-              "authors": ["Anamul"],
-              "tvTypes": ["Movie", "TvSeries", "Anime"],
-              "version": 1,
-              "internalName": "FlaxferProvider",
-              "description": "Flaxfer Movies, TV Shows and Anime Provider",
-              "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/FlaxferProvider.cs3",
-              "name": "FlaxferProvider"
-            },
-            {
-              "apiVersion": 1,
-              "repositoryUrl": "https://github.com/Anamul-pa/extensions",
-              "fileSize": 10000,
-              "status": 1,
-              "language": "hi",
-              "authors": ["Anamul"],
-              "tvTypes": ["Anime"],
-              "version": 1,
-              "internalName": "HindiDubAnime",
-              "description": "HindiDubAnime Hindi Anime Provider",
-              "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/HindiDubAnime.cs3",
-              "name": "HindiDubAnime"
-            }
-          ]
-          EOF
-
+      - name: Push builds
+        run: |
           cd temp_builds
 
           git config user.name "github-actions[bot]"
@@ -117,7 +75,7 @@ jobs:
           git add .
 
           if ! git diff --cached --quiet; then
-            git commit -m "Build remaining extensions"
+            git commit -m "Build CloudStream extensions"
           fi
 
           git push origin HEAD:builds
