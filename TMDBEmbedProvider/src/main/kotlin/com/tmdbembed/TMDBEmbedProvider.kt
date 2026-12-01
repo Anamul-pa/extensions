@@ -408,14 +408,17 @@ class TMDBEmbedProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val parts = data.split("|")
-        if (parts.isEmpty()) return false
+        val cleanData = data.trim()
+        if (cleanData.isBlank()) return false
 
-        val id = parts[0].trim().toIntOrNull() ?: return false
+        val parts = cleanData.split("|").map { it.trim() }
+        val id = parts.firstOrNull()?.toIntOrNull() ?: return false
+        val isSeries = parts.size >= 3
 
-        val endpoint = if (parts.size >= 3) {
-            val season = parts[1].trim().toIntOrNull() ?: return false
-            val episode = parts[2].trim().toIntOrNull() ?: return false
+        val endpoint = if (isSeries) {
+            val season = parts.getOrNull(1)?.toIntOrNull() ?: return false
+            val episode = parts.getOrNull(2)?.toIntOrNull() ?: return false
+            if (season <= 0 || episode <= 0) return false
             "$mainUrl/api/streams/series/$id?season=$season&episode=$episode"
         } else {
             "$mainUrl/api/streams/movie/$id"
