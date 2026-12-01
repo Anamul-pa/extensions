@@ -38,6 +38,7 @@ class TMDBEmbedProvider : MainAPI() {
         key: String
     ): String? {
         if (json.isNull(key)) return null
+
         return json.optString(key).takeIf {
             it.isNotBlank() && it != "null"
         }
@@ -159,13 +160,17 @@ class TMDBEmbedProvider : MainAPI() {
         }
 
         val title = getTitle(json)
+
         val posterUrl = poster(
             getString(json, "poster_path")
         )
+
         val backgroundUrl = backdrop(
             getString(json, "backdrop_path")
         )
+
         val overview = getString(json, "overview")
+
         val year = getDate(json)
             ?.take(4)
             ?.toIntOrNull()
@@ -254,11 +259,14 @@ class TMDBEmbedProvider : MainAPI() {
                         newEpisode(
                             "$id|$seasonNumber|$episodeNumber"
                         ) {
-                            name = episodeName
-                            season = seasonNumber
-                            episode = episodeNumber
-                            description = episodeOverview
-                            posterUrl = stillPath
+                            this.name = episodeName
+
+                            // Fixed: explicitly use Episode properties
+                            this.season = seasonNumber
+                            this.episode = episodeNumber
+
+                            this.description = episodeOverview
+                            this.posterUrl = stillPath
                         }
                     )
                 }
