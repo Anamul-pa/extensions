@@ -2,7 +2,7 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
-version = 1
+version = 2
 
 android {
     compileOptions {
