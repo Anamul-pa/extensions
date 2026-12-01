@@ -363,7 +363,7 @@ class TMDBEmbedProvider : MainAPI() {
 
                         episodes.add(
                             newEpisode(
-                                "$id|$seasonNumber|$episodeNumber"
+                                "$mainUrl/api/streams/series/$id?season=$seasonNumber&episode=$episodeNumber"
                             ) {
                                 this.name = episodeName
                                 this.season = seasonNumber
@@ -411,17 +411,38 @@ class TMDBEmbedProvider : MainAPI() {
         val cleanData = data.trim()
         if (cleanData.isBlank()) return false
 
-        val parts = cleanData.split("|").map { it.trim() }
-        val id = parts.firstOrNull()?.toIntOrNull() ?: return false
-        val isSeries = parts.size >= 3
+        // New episodes store the exact API endpoint as their data.
+        // Keep the pipe-delimited parser for older cached episode data.
+        val endpoint = when {
+            cleanData.startsWith("$mainUrl/api/streams/series/") -> {
+                val validSeriesEndpoint = Regex(
+                    "^" + Regex.escape(mainUrl) +
+                        "/api/streams/series/\\d+\\?season=\\d+&episode=\\d+$"
+                )
+                if (!validSeriesEndpoint.matches(cleanData)) return false
+                cleanData
+            }
 
-        val endpoint = if (isSeries) {
-            val season = parts.getOrNull(1)?.toIntOrNull() ?: return false
-            val episode = parts.getOrNull(2)?.toIntOrNull() ?: return false
-            if (season <= 0 || episode <= 0) return false
-            "$mainUrl/api/streams/series/$id?season=$season&episode=$episode"
-        } else {
-            "$mainUrl/api/streams/movie/$id"
+            cleanData.startsWith("$mainUrl/api/streams/movie/") -> {
+                val validMovieEndpoint = Regex(
+                    "^" + Regex.escape(mainUrl) + "/api/streams/movie/\\d+$"
+                )
+                if (!validMovieEndpoint.matches(cleanData)) return false
+                cleanData
+            }
+
+            else -> {
+                val parts = cleanData.split('|').map { it.trim() }
+                val id = parts.firstOrNull()?.toIntOrNull() ?: return false
+                if (parts.size >= 3) {
+                    val season = parts.getOrNull(1)?.toIntOrNull() ?: return false
+                    val episode = parts.getOrNull(2)?.toIntOrNull() ?: return false
+                    if (season <= 0 || episode <= 0) return false
+                    "$mainUrl/api/streams/series/$id?season=$season&episode=$episode"
+                } else {
+                    "$mainUrl/api/streams/movie/$id"
+                }
+            }
         }
 
         return try {
