@@ -408,14 +408,17 @@ class TMDBEmbedProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val parts = data.split("|")
-        if (parts.isEmpty()) return false
+        val cleanData = data.trim()
+        if (cleanData.isBlank()) return false
 
-        val id = parts[0].trim().toIntOrNull() ?: return false
+        val parts = cleanData.split("|").map { it.trim() }
+        val id = parts.firstOrNull()?.toIntOrNull() ?: return false
+        val isSeries = parts.size >= 3
 
-        val endpoint = if (parts.size >= 3) {
-            val season = parts[1].trim().toIntOrNull() ?: return false
-            val episode = parts[2].trim().toIntOrNull() ?: return false
+        val endpoint = if (isSeries) {
+            val season = parts.getOrNull(1)?.toIntOrNull() ?: return false
+            val episode = parts.getOrNull(2)?.toIntOrNull() ?: return false
+            if (season <= 0 || episode <= 0) return false
             "$mainUrl/api/streams/series/$id?season=$season&episode=$episode"
         } else {
             "$mainUrl/api/streams/movie/$id"
@@ -431,109 +434,118 @@ class TMDBEmbedProvider : MainAPI() {
             var found = false
 
             for (i in 0 until streams.length()) {
-                val stream = streams.optJSONObject(i) ?: continue
+                try {
+                    val stream = streams.optJSONObject(i) ?: continue
+                    val streamUrl = getString(stream, "url")
+                        ?: getString(stream, "link")
+                        ?: getString(stream, "file")
+                        ?: continue
 
-                val streamUrl = getString(stream, "url")
-                    ?: getString(stream, "link")
-                    ?: getString(stream, "file")
-                    ?: continue
+                    if (!streamUrl.startsWith("https://") &&
+                        !streamUrl.startsWith("http://")) continue
 
-                if (!streamUrl.startsWith("https://") &&
-                    !streamUrl.startsWith("http://")) continue
+                    val provider = getString(stream, "provider")
+                        ?: getString(stream, "name")
+                        ?: "Stream ${i + 1}"
+                    val qualityText = getString(stream, "quality") ?: ""
+                    val quality = Regex("(\\d{3,4})")
+                        .find(qualityText)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.toIntOrNull()
+                        ?: if (qualityText.contains("4k", true)) 2160
+                        else Qualities.Unknown.value
 
-                val provider = getString(stream, "provider") ?: "Stream ${i + 1}"
-                val qualityText = getString(stream, "quality") ?: ""
-                val quality = Regex("(\\d{3,4})")
-                    .find(qualityText)
-                    ?.groupValues
-                    ?.getOrNull(1)
-                    ?.toIntOrNull()
-                    ?: if (qualityText.contains("4k", true)) 2160
-                    else Qualities.Unknown.value
-
-                val headersJson = stream.optJSONObject("headers")
-                val headers = mutableMapOf<String, String>()
-                if (headersJson != null) {
-                    val keys = headersJson.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        val value = headersJson.optString(key)
-                        if (value.isNotBlank() && value != "null") {
-                            headers[key] = value
+                    val headersJson = stream.optJSONObject("headers")
+                    val headers = mutableMapOf<String, String>()
+                    if (headersJson != null) {
+                        val keys = headersJson.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val value = headersJson.optString(key)
+                            if (value.isNotBlank() && value != "null") {
+                                headers[key] = value
+                            }
                         }
                     }
-                }
 
-                val referer = getString(stream, "referer")
-                    ?: headers.entries.firstOrNull {
-                        it.key.equals("referer", true)
-                    }?.value
-                    ?: ""
+                    val referer = getString(stream, "referer")
+                        ?: headers.entries.firstOrNull {
+                            it.key.equals("referer", true)
+                        }?.value
+                        ?: ""
 
-                val subtitleList = stream.optJSONArray("subtitles")
-                if (subtitleList != null) {
-                    for (j in 0 until subtitleList.length()) {
-                        val subtitle = subtitleList.optJSONObject(j) ?: continue
-                        val subtitleUrl = getString(subtitle, "url")
-                            ?: getString(subtitle, "file")
-                            ?: getString(subtitle, "src")
-                            ?: continue
-                        val subtitleLanguage = getString(subtitle, "lang")
-                            ?: getString(subtitle, "language")
-                            ?: getString(subtitle, "label")
-                            ?: "Unknown"
-                        if (subtitleUrl.startsWith("http://") ||
-                            subtitleUrl.startsWith("https://")) {
-                            subtitleCallback.invoke(
-                                SubtitleFile(subtitleLanguage, subtitleUrl)
+                    val subtitleList = stream.optJSONArray("subtitles")
+                    if (subtitleList != null) {
+                        for (j in 0 until subtitleList.length()) {
+                            try {
+                                val subtitle = subtitleList.optJSONObject(j) ?: continue
+                                val subtitleUrl = getString(subtitle, "url")
+                                    ?: getString(subtitle, "file")
+                                    ?: getString(subtitle, "src")
+                                    ?: continue
+                                val subtitleLanguage = getString(subtitle, "lang")
+                                    ?: getString(subtitle, "language")
+                                    ?: getString(subtitle, "label")
+                                    ?: "Unknown"
+                                if (subtitleUrl.startsWith("http://") ||
+                                    subtitleUrl.startsWith("https://")) {
+                                    subtitleCallback.invoke(
+                                        SubtitleFile(subtitleLanguage, subtitleUrl)
+                                    )
+                                }
+                            } catch (_: Exception) {
+                                continue
+                            }
+                        }
+                    }
+
+                    val isWrapper = streamUrl.contains("hbplay.pages.dev", true) ||
+                        streamUrl.contains("hubcloud", true)
+
+                    if (isWrapper) {
+                        val extracted = try {
+                            loadExtractor(
+                                streamUrl,
+                                referer.ifBlank { mainUrl },
+                                subtitleCallback,
+                                callback
                             )
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (extracted) {
+                            found = true
+                            continue
                         }
                     }
-                }
 
-                val isWrapper = streamUrl.contains("hbplay.pages.dev", true) ||
-                    streamUrl.contains("hubcloud", true)
-
-                if (isWrapper) {
-                    val extracted = try {
-                        loadExtractor(
-                            streamUrl,
-                            referer.ifBlank { mainUrl },
-                            subtitleCallback,
-                            callback
-                        )
-                    } catch (_: Exception) {
-                        false
+                    val lowerUrl = streamUrl.lowercase()
+                    val linkType = when {
+                        lowerUrl.substringBefore("?").endsWith(".m3u8") ->
+                            ExtractorLinkType.M3U8
+                        lowerUrl.substringBefore("?").endsWith(".mpd") ->
+                            ExtractorLinkType.DASH
+                        else -> ExtractorLinkType.VIDEO
                     }
-                    if (extracted) {
-                        found = true
-                        continue
-                    }
-                }
 
-                val lowerUrl = streamUrl.lowercase()
-                val linkType = when {
-                    lowerUrl.substringBefore("?").endsWith(".m3u8") ->
-                        ExtractorLinkType.M3U8
-                    lowerUrl.substringBefore("?").endsWith(".mpd") ->
-                        ExtractorLinkType.DASH
-                    else -> ExtractorLinkType.VIDEO
+                    callback.invoke(
+                        newExtractorLink(
+                            source = provider,
+                            name = if (qualityText.isBlank()) provider
+                                else "$provider $qualityText",
+                            url = streamUrl,
+                            type = linkType
+                        ) {
+                            this.referer = referer
+                            this.headers = headers
+                            this.quality = quality
+                        }
+                    )
+                    found = true
+                } catch (_: Exception) {
+                    continue
                 }
-
-                callback.invoke(
-                    newExtractorLink(
-                        source = provider,
-                        name = if (qualityText.isBlank()) provider
-                            else "$provider $qualityText",
-                        url = streamUrl,
-                        type = linkType
-                    ) {
-                        this.referer = referer
-                        this.headers = headers
-                        this.quality = quality
-                    }
-                )
-                found = true
             }
 
             found
