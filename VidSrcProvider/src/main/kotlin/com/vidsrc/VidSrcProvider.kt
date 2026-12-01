@@ -129,10 +129,14 @@ class VidSrcProvider : MainAPI() {
                     for (i in 0 until seasons.length()) {
                         val season = seasons.optJSONObject(i) ?: continue
                         val seasonNumber = season.optInt("season", 0)
-                        val count = season.optInt("episodes", 0)
-                        if (seasonNumber <= 0 || count <= 0) continue
+                        val firstEpisode = season.optInt("first_episode", 1).coerceAtLeast(1)
+                        val lastEpisode = season.optInt(
+                            "last_episode",
+                            season.optInt("episodes", 0)
+                        )
+                        if (seasonNumber <= 0 || lastEpisode < firstEpisode) continue
 
-                        for (episodeNumber in 1..count) {
+                        for (episodeNumber in firstEpisode..lastEpisode) {
                             episodes.add(
                                 newEpisode("tv|$id|$imdbId|$seasonNumber|$episodeNumber") {
                                     this.name = "Episode $episodeNumber"
