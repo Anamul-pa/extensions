@@ -121,9 +121,9 @@ class VidSrcProvider : MainAPI() {
             val seasons = json.optJSONArray("seasons") ?: JSONArray()
             for (i in 0 until seasons.length()) {
                 val season = seasons.optJSONObject(i) ?: continue
-                val seasonNumber = season.optInt("season_number", season.optInt("season", -1))
+                val seasonNumber = season.optInt("season", season.optInt("season_number", -1))
                 if (seasonNumber <= 0) continue
-                val count = season.optInt("episode_count", season.optInt("episodes_count", 0)).coerceIn(0, 100)
+                val count = season.optInt("episodes", season.optInt("episode_count", 0)).coerceIn(0, 100)
                 for (episodeNumber in 1..count) {
                     try {
                         val episodeJson = JSONObject(app.get(
@@ -161,7 +161,7 @@ class VidSrcProvider : MainAPI() {
     ): Boolean {
         val embedUrl = data.trim()
         if (!embedUrl.startsWith("$mainUrl/embed/")) return false
-        val mediaUrlRegex = Regex("""(?i)^https?://.*\\.(m3u8|mp4)(?:\\?.*)?$""")
+        val mediaUrlRegex = Regex("""(?i)^https?://.*\.(m3u8|mp4)(?:\?.*)?$""")
         return try {
             val resolver = WebViewResolver(
                 interceptUrl = mediaUrlRegex,
