@@ -128,16 +128,20 @@ class VidSrcProvider : MainAPI() {
         val id = query.trim()
         if (!validId(id)) return emptyList()
 
-        return try {
+        val movieResults = try {
             val movieJson = JSONObject(app.get(infoUrl("movie", id)).text)
             if (movieJson.optInt("status_code") == 200 &&
                 movieJson.optString("type").equals("movie", ignoreCase = true)
             ) {
-                return listOfNotNull(searchResponse(movieJson, false, id))
+                listOfNotNull(searchResponse(movieJson, false, id))
+            } else {
+                emptyList()
             }
         } catch (_: Exception) {
-            // Try the TV endpoint below.
+            emptyList()
         }
+
+        if (movieResults.isNotEmpty()) return movieResults
 
         return try {
             val tvJson = JSONObject(app.get(infoUrl("tv", id)).text)
