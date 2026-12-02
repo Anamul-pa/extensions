@@ -183,7 +183,6 @@ class VidSrcWinProvider : MainAPI() {
                                 episode = episodeNumber
                                 description = episodeItem.string("description")
                                 posterUrl = episodeItem.string("image") ?: poster
-                                runtime = episodeItem.optInt("runtime", 0).takeIf { it > 0 }
                             }
                         )
                     }
