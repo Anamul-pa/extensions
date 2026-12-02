@@ -1,25 +1,20 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
-version = 3
-
+version = 4
 android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
 }
-
 tasks.withType<KotlinCompile>().configureEach {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_11)
-    }
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_11) }
 }
-
 cloudstream {
-    description = "VidSrc Embed Movie Provider"
+    description = "VidSrc Latest Movies and TV Shows with Embed Streaming"
     language = "en"
     authors = listOf("Anamul")
     status = 1
-    tvTypes = listOf("Movie")
+    tvTypes = listOf("Movie", "TvSeries")
 }
