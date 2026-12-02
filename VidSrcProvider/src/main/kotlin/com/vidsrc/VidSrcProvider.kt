@@ -3,6 +3,7 @@ package com.vidsrc
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import com.lagradost.cloudstream3.network.WebViewResolver
 
 class VidSrcProvider : MainAPI() {
     override var mainUrl = "https://vidsrc.sh"
@@ -77,16 +78,63 @@ class VidSrcProvider : MainAPI() {
         }
     }
 
+    override val loadLinksTimeoutMs = 180_000L
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        if (!data.startsWith("https://vidsrc.sh/embed/")) return false
+        if (!data.startsWith("$mainUrl/embed/")) return false
 
-        // This delegates the embed page to CloudStream's registered extractors.
-        // It only works if a compatible extractor can resolve the VidSrc player.
-        return loadExtractor(data, "$mainUrl/", subtitleCallback, callback)
+        // Open the VidSrc embed inside CloudStream's hidden WebView and capture
+        // the media request instead of handing the iframe to loadExtractor().
+        val mediaUrlRegex = Regex(
+            """(?i)^https?://.+\.(m3u8|mp4)(?:\?.*)?$"""
+        )
+
+        return try {
+            val resolver = WebViewResolver(
+                interceptUrl = mediaUrlRegex,
+                additionalUrls = listOf(mediaUrlRegex),
+                userAgent = null,
+                useOkhttp = false,
+                timeout = 120_000L
+            )
+
+            val (mediaRequest, extraRequests) = resolver.resolveUsingWebView(
+                url = data,
+                referer = "$mainUrl/"
+            )
+
+            val request = mediaRequest ?: extraRequests.firstOrNull {
+                mediaUrlRegex.matches(it.url.toString())
+            } ?: return false
+
+            val streamUrl = request.url.toString()
+            val headers = request.headers.names().associateWith { headerName ->
+                request.header(headerName).orEmpty()
+            }.filterValues { it.isNotBlank() }
+
+            val isM3u8 = streamUrl.substringBefore("?")
+                .endsWith(".m3u8", ignoreCase = true)
+
+            callback(
+                newExtractorLink(
+                    this.name,
+                    if (isM3u8) "VidSrc HLS" else "VidSrc MP4",
+                    streamUrl,
+                    if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                ) {
+                    this.referer = request.header("Referer") ?: data
+                    this.quality = Qualities.Unknown.value
+                    this.headers = headers
+                }
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 }
