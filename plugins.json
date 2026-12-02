@@ -62,11 +62,11 @@
     "status": 1,
     "language": "en",
     "authors": ["Anamul"],
-    "tvTypes": ["Movie"],
+    "tvTypes": ["Movie", "TvSeries"],
     "internalName": "VidSrcProvider",
-    "description": "VidSrc Embed Movie Provider",
+    "description": "VidSrc Movies and TV Shows Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/VidSrcProvider.cs3",
     "name": "VidSrc",
-    "version": 3
+    "version": 4
   }
 ]
