@@ -8,7 +8,7 @@ class VidSrcProvider : MainAPI() {
     override var mainUrl = "https://vidsrc.sh"
     override var name = "VidSrc"
     override var lang = "en"
-    override val hasMainPage = false
+    override val hasMainPage = true
     override val hasQuickSearch = true
     override val supportedTypes = setOf(TvType.Movie)
 
