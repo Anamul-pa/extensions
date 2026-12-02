@@ -38,7 +38,8 @@ jobs:
               :NovaHdProvider:make \
               :FlaxferProvider:make \
               :HindiDubAnime:make \
-              :TMDBEmbedProvider:make; then
+              :TMDBEmbedProvider:make \
+              :VidSrcWinProvider:make; then
               break
             fi
 
@@ -66,6 +67,7 @@ jobs:
           cp -f FlaxferProvider/build/*.cs3 temp_builds/
           cp -f HindiDubAnime/build/*.cs3 temp_builds/
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
+          cp -f VidSrcWinProvider/build/*.cs3 temp_builds/
 
           cp -f plugins.json temp_builds/plugins.json
 
