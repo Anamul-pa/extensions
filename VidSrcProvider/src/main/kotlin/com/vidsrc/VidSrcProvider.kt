@@ -26,7 +26,7 @@ class VidSrcProvider : MainAPI() {
     }
 
     private fun validId(id: String): Boolean {
-        return id.matches(Regex("^(tt\\d{7,}|\\d{1,12})$"))
+        return id.matches(Regex("^(tt\d{7,}|\d{1,12})$"))
     }
 
     private fun infoUrl(type: String, id: String): String {
@@ -96,7 +96,7 @@ class VidSrcProvider : MainAPI() {
         }
 
         val pageUrl = request.data.replace(
-            Regex("page-\\d+\\.json$"),
+            Regex("page-\d+\.json$"),
             "page-$page.json"
         )
 
@@ -260,7 +260,7 @@ class VidSrcProvider : MainAPI() {
         }
 
         val mediaUrlRegex = Regex(
-            """(?i)^https?://.+\\.(m3u8|mp4)(?:\\?.*)?$"""
+            """(?i)^https?://.+\.(m3u8|mp4)(?:\?.*)?$"""
         )
 
         return try {
