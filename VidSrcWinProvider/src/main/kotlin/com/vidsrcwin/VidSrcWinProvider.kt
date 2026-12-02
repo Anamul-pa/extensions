@@ -1,6 +1,7 @@
 package com.vidsrcwin
 
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -178,11 +179,11 @@ class VidSrcWinProvider : MainAPI() {
 
                         episodes.add(
                             newEpisode("$id|$seasonNumber|$episodeNumber") {
-                                name = episodeItem.string("title") ?: "Episode $episodeNumber"
-                                season = seasonNumber
-                                episode = episodeNumber
-                                description = episodeItem.string("description")
-                                posterUrl = episodeItem.string("image") ?: poster
+                                this.name = episodeItem.string("title") ?: "Episode $episodeNumber"
+                                this.season = seasonNumber
+                                this.episode = episodeNumber
+                                this.description = episodeItem.string("description")
+                                this.posterUrl = episodeItem.string("image") ?: poster
                             }
                         )
                     }
