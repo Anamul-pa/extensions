@@ -3,6 +3,7 @@ package com.vidsrc
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
+import com.lagradost.cloudstream3.network.WebViewResolver
 
 class VidSrcProvider : MainAPI() {
     override var mainUrl = "https://vidsrc.sh"
