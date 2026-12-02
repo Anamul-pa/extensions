@@ -1,8 +1,9 @@
-
 name: Build
 
 on:
   push:
+    branches: [ "master" ]
+  pull_request:
     branches: [ "master" ]
   workflow_dispatch:
 
@@ -37,7 +38,8 @@ jobs:
               :NovaHdProvider:make \
               :FlaxferProvider:make \
               :HindiDubAnime:make \
-              :TMDBEmbedProvider:make; then
+              :TMDBEmbedProvider:make \
+              :VidSrcProvider:make; then
               break
             fi
 
@@ -51,21 +53,25 @@ jobs:
           done
 
       - name: Checkout builds branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: actions/checkout@v4
         with:
           ref: builds
           path: temp_builds
 
       - name: Copy CS3 and plugins.json
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
           cp -f NovaHdProvider/build/*.cs3 temp_builds/
           cp -f FlaxferProvider/build/*.cs3 temp_builds/
           cp -f HindiDubAnime/build/*.cs3 temp_builds/
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
+          cp -f VidSrcProvider/build/*.cs3 temp_builds/
 
           cp -f plugins.json temp_builds/plugins.json
 
       - name: Push builds
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
           cd temp_builds
 
