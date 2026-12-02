@@ -67,6 +67,7 @@
     "internalName": "VidSrcProvider",
     "description": "VidSrc Embed Movie Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/VidSrcProvider.cs3",
-    "name": "VidSrc"
+    "name": "VidSrc",
+    "version": 2
   }
 ]
