@@ -9,7 +9,7 @@ class VidSrcProvider : MainAPI() {
     override var name = "VidSrc"
     override var lang = "en"
     override val hasMainPage = false
-    override val hasQuickSearch = false
+    override val hasQuickSearch = true
     override val supportedTypes = setOf(TvType.Movie)
 
     data class VidSrcInfo(
