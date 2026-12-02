@@ -91,7 +91,7 @@ class VidSrcProvider : MainAPI() {
         // Open the VidSrc embed inside CloudStream's hidden WebView and capture
         // the media request instead of handing the iframe to loadExtractor().
         val mediaUrlRegex = Regex(
-            """(?i)^https?://.+\\.(m3u8|mp4)(?:\\?.*)?$"""
+            """(?i)^https?://.+\.(m3u8|mp4)(?:\?.*)?$"""
         )
 
         return try {
