@@ -82,6 +82,26 @@ class VidSrcProvider : MainAPI() {
         }
     }
 
+    private suspend fun enrichPoster(item: JSONObject, isTv: Boolean): JSONObject {
+        if (poster(item) != null) return item
+
+        val id = stableId(item) ?: return item
+        if (!validId(id)) return item
+
+        return try {
+            val info = JSONObject(
+                app.get(infoUrl(if (isTv) "tv" else "movie", id)).text
+            )
+            val infoPoster = poster(info)
+            if (info.optInt("status_code") == 200 && infoPoster != null) {
+                item.put("poster", infoPoster)
+            }
+            item
+        } catch (_: Exception) {
+            item
+        }
+    }
+
     override val mainPage = mainPageOf(
         "$mainUrl/movies/latest/page-1.json" to "Latest Movies",
         "$mainUrl/tvshows/latest/page-1.json" to "Latest TV Shows"
@@ -109,7 +129,8 @@ class VidSrcProvider : MainAPI() {
 
             for (i in 0 until results.length()) {
                 val item = results.optJSONObject(i) ?: continue
-                val result = searchResponse(item, isTv) ?: continue
+                val enrichedItem = enrichPoster(item, isTv)
+                val result = searchResponse(enrichedItem, isTv) ?: continue
                 items.add(result)
             }
 
