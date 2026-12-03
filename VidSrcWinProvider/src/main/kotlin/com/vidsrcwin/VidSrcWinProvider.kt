@@ -15,6 +15,7 @@ class VidSrcWinProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
     private val api = "https://moviepire.co"
+    private val playerHost = "https://video.moviepire.co"
 
     private fun requestHeaders() = mapOf(
         "Accept" to "application/json, text/plain, */*",
@@ -209,12 +210,120 @@ class VidSrcWinProvider : MainAPI() {
         }
     }
 
-    // Playback is intentionally not wired to VidSrcWin's source-resolver API.
-    // This provider currently exposes catalogue, metadata, and episode listings only.
+    /**
+     * MoviePire's public VidSrcWin player is hosted separately from the
+     * CAPTCHA-gated vidsrc.win/watch page:
+     *   /embed/movie/{tmdb}
+     *   /embed/tv/{tmdb}/{season}/{episode}
+     *
+     * Try CloudStream's registered extractors first. If the player exposes
+     * media/iframe URLs in its initial HTML, inspect those as a fallback.
+     */
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
-    ): Boolean = false
+    ): Boolean {
+        val parts = data.split("|")
+        val id = parts.getOrNull(0)?.toIntOrNull() ?: return false
+
+        val embedUrl = if (parts.size >= 3) {
+            val season = parts[1].toIntOrNull() ?: return false
+            val episode = parts[2].toIntOrNull() ?: return false
+            "$playerHost/embed/tv/$id/$season/$episode"
+        } else {
+            "$playerHost/embed/movie/$id"
+        }
+
+        var emitted = false
+
+        // Let CloudStream's supported extractors handle the player if possible.
+        try {
+            loadExtractor(embedUrl, embedUrl, subtitleCallback) { link ->
+                emitted = true
+                callback(link)
+            }
+        } catch (_: Exception) {
+            // Continue with the HTML fallback below.
+        }
+
+        if (emitted) return true
+
+        return try {
+            val page = app.get(
+                embedUrl,
+                headers = mapOf(
+                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Referer" to "$mainUrl/",
+                    "User-Agent" to requestHeaders()["User-Agent"].orEmpty()
+                )
+            )
+            val document = page.document
+            val candidates = linkedSetOf<String>()
+
+            // Static player markup: direct media, source tags, or nested players.
+            document.select("video[src], video source[src], source[src], iframe[src]").forEach { element ->
+                val value = element.attr("src").trim()
+                if (value.isNotBlank()) candidates.add(resolvePlayerUrl(value))
+            }
+
+            // Some player revisions put the URL in data attributes instead.
+            document.select("[data-src], [data-url], [data-link]").forEach { element ->
+                listOf("data-src", "data-url", "data-link").forEach { key ->
+                    val value = element.attr(key).trim()
+                    if (value.isNotBlank() && (value.startsWith("http") || value.startsWith("//") || value.startsWith("/"))) {
+                        candidates.add(resolvePlayerUrl(value))
+                    }
+                }
+            }
+
+            // Last static fallback for HLS/MP4 URLs embedded in inline scripts or JSON.
+            val mediaPattern = Regex("""https?:\\?/\\?/[^\\s"'<>]+?\\.(?:m3u8|mp4)(?:\\?[^\\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+            mediaPattern.findAll(page.text).forEach { match ->
+                candidates.add(match.value.replace("\\/", "/").replace("\\u0026", "&"))
+            }
+
+            for (candidate in candidates) {
+                if (!candidate.startsWith("http://") && !candidate.startsWith("https://")) continue
+
+                if (candidate.contains(".m3u8", true) || candidate.contains(".mp4", true)) {
+                    callback(
+                        newExtractorLink(
+                            name,
+                            "$name - Direct source",
+                            candidate,
+                            ExtractorLinkType.VIDEO
+                        ) {
+                            this.referer = embedUrl
+                        }
+                    )
+                    emitted = true
+                } else {
+                    try {
+                        loadExtractor(candidate, embedUrl, subtitleCallback) { link ->
+                            emitted = true
+                            callback(link)
+                        }
+                    } catch (_: Exception) {
+                        // Ignore unsupported player frames and try the next candidate.
+                    }
+                }
+            }
+
+            emitted
+        } catch (_: Exception) {
+            emitted
+        }
+    }
+
+    private fun resolvePlayerUrl(value: String): String {
+        val clean = value.trim().replace("&amp;", "&")
+        return when {
+            clean.startsWith("https://", true) || clean.startsWith("http://", true) -> clean
+            clean.startsWith("//") -> "https:$clean"
+            clean.startsWith("/") -> "$playerHost$clean"
+            else -> "$playerHost/$clean"
+        }
+    }
 }
