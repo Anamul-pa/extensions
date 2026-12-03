@@ -279,9 +279,10 @@ class VidSrcWinProvider : MainAPI() {
             }
 
             // Last static fallback for HLS/MP4 URLs embedded in inline scripts or JSON.
-            val mediaPattern = Regex("""https?:\\?/\\?/[^\\s"'<>]+?\\.(?:m3u8|mp4)(?:\\?[^\\s"'<>]*)?""", RegexOption.IGNORE_CASE)
-            mediaPattern.findAll(page.text).forEach { match ->
-                candidates.add(match.value.replace("\\/", "/").replace("\\u0026", "&"))
+            val normalizedHtml = page.text.replace("\\/", "/").replace("\\u0026", "&")
+            val mediaPattern = Regex("""https?://[^\s"'<>]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+            mediaPattern.findAll(normalizedHtml).forEach { match ->
+                candidates.add(match.value)
             }
 
             for (candidate in candidates) {
