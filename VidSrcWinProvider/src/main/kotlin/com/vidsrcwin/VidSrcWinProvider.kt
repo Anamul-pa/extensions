@@ -180,7 +180,13 @@ class VidSrcWinProvider : MainAPI() {
                         if (episodeNumber <= 0) continue
 
                         episodes.add(
-                            newEpisode("$id|$seasonNumber|$episodeNumber") {
+                            newEpisode(
+                                JSONObject().apply {
+                                    put("id", id)
+                                    put("season", seasonNumber)
+                                    put("episode", episodeNumber)
+                                }.toString()
+                            ) {
                                 this.name = episodeItem.string("title") ?: "Episode $episodeNumber"
                                 this.season = seasonNumber
                                 this.episode = episodeNumber
@@ -226,12 +232,19 @@ class VidSrcWinProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val parts = data.split("|")
-        val id = parts.getOrNull(0)?.toIntOrNull() ?: return false
+        // newEpisode() runs fixUrl() on plain strings. Store episode metadata as
+        // JSON so CloudStream does not prefix it with the provider's mainUrl.
+        val episodeData = runCatching { JSONObject(data) }.getOrNull()
+        val legacyParts = data.substringAfterLast("/").split("|")
+        val id = episodeData?.optInt("id", 0)?.takeIf { it > 0 }
+            ?: legacyParts.getOrNull(0)?.toIntOrNull()
+            ?: return false
+        val season = episodeData?.optInt("season", 0)?.takeIf { it > 0 }
+            ?: legacyParts.getOrNull(1)?.toIntOrNull()
+        val episode = episodeData?.optInt("episode", 0)?.takeIf { it > 0 }
+            ?: legacyParts.getOrNull(2)?.toIntOrNull()
 
-        val playerUrl = if (parts.size >= 3) {
-            val season = parts.getOrNull(1)?.toIntOrNull() ?: return false
-            val episode = parts.getOrNull(2)?.toIntOrNull() ?: return false
+        val playerUrl = if (season != null && episode != null) {
             "https://vidsrc.party/tv/$id/$season/$episode"
         } else {
             "https://vidsrc.party/movie/$id"
