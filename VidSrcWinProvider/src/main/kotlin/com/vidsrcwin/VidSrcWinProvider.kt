@@ -253,7 +253,11 @@ class VidSrcWinProvider : MainAPI() {
                 interceptUrl = Regex("""(?i)\.m3u8(?:$|[?#])"""),
                 // Encoded /p/ URLs are collected; the callback stops only on the
                 // request whose Base64 payload decodes to an HLS playlist.
-                additionalUrls = listOf(Regex("""(?i)/p/[^/]+/""")),
+                additionalUrls = listOf(
+                    Regex("""(?i)/p/[^/]+/"""),
+                    // TV episodes can expose the HLS playlist as /v/{id}/stream.
+                    Regex("""(?i)/v/[^/]+/stream(?:$|[?#])""")
+                ),
                 userAgent = userAgent,
                 useOkhttp = false,
                 timeout = 40_000L
@@ -305,6 +309,7 @@ class VidSrcWinProvider : MainAPI() {
      */
     private fun isPlaylistRequest(rawUrl: String): Boolean {
         if (rawUrl.contains(".m3u8", ignoreCase = true)) return true
+        if (Regex("""(?i)/v/[^/]+/stream(?:$|[?#])""").containsMatchIn(rawUrl)) return true
 
         val encodedPayload = rawUrl
             .substringBefore("#")
