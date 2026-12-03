@@ -263,7 +263,7 @@ class VidSrcWinProvider : MainAPI() {
             // so matching only the literal ".m3u8" suffix would miss it.
             val resolver = WebViewResolver(
                 // Direct playlist URLs can be intercepted immediately.
-                interceptUrl = Regex("""(?i)\.m3u8(?:$|[?#])"""),
+                interceptUrl = Regex("""(?i)(?:\.m3u8(?:$|[?#])|/v/[^/?#]+/stream(?:/|$|[?#]))"""),
                 // Encoded /p/ URLs are collected; the callback stops only on the
                 // request whose Base64 payload decodes to an HLS playlist.
                 additionalUrls = listOf(
