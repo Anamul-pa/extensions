@@ -2,14 +2,11 @@ package com.vidsrcwin
 
 import android.util.Base64
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.security.MessageDigest
-import javax.crypto.Cipher
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 class VidSrcWinProvider : MainAPI() {
     override var mainUrl = "https://vidsrc.win"
@@ -20,7 +17,6 @@ class VidSrcWinProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
     private val api = "https://moviepire.co"
-    private val playerHost = "https://video.moviepire.co"
 
     private fun requestHeaders() = mapOf(
         "Accept" to "application/json, text/plain, */*",
@@ -216,13 +212,13 @@ class VidSrcWinProvider : MainAPI() {
     }
 
     /**
-     * MoviePire's public VidSrcWin player is hosted separately from the
-     * CAPTCHA-gated vidsrc.win/watch page:
-     *   /embed/movie/{tmdb}
-     *   /embed/tv/{tmdb}/{season}/{episode}
+     * Brelix is VidSrcWin's default source. Its frontend builds:
+     *   https://vidsrc.party/movie/{tmdbId}
+     *   https://vidsrc.party/tv/{tmdbId}/{season}/{episode}
      *
-     * Try CloudStream's registered extractors first. If the player exposes
-     * media/iframe URLs in its initial HTML, inspect those as a fallback.
+     * The player requests its HLS playlist through /p/{videoId}/{base64url}.
+     * The decoded payload contains the signed proxy URL (master.m3u8). Media
+     * playlist entries are also /p/ URLs, but decode to segment.ts requests.
      */
     override suspend fun loadLinks(
         data: String,
@@ -233,216 +229,98 @@ class VidSrcWinProvider : MainAPI() {
         val parts = data.split("|")
         val id = parts.getOrNull(0)?.toIntOrNull() ?: return false
 
-        val embedUrl = if (parts.size >= 3) {
-            val season = parts[1].toIntOrNull() ?: return false
-            val episode = parts[2].toIntOrNull() ?: return false
-            "$playerHost/embed/tv/$id/$season/$episode"
+        val playerUrl = if (parts.size >= 3) {
+            val season = parts.getOrNull(1)?.toIntOrNull() ?: return false
+            val episode = parts.getOrNull(2)?.toIntOrNull() ?: return false
+            "https://vidsrc.party/tv/$id/$season/$episode"
         } else {
-            "$playerHost/embed/movie/$id"
+            "https://vidsrc.party/movie/$id"
         }
 
-        // Experimental Vidrock resolver fallback, using the approach observed in Zoryva.
-        if (tryVidrock(id, parts, subtitleCallback, callback)) return true
-
-        var emitted = false
-
-        // Let CloudStream's supported extractors handle the player if possible.
-        try {
-            loadExtractor(embedUrl, embedUrl, subtitleCallback) { link ->
-                emitted = true
-                callback(link)
-            }
-        } catch (_: Exception) {
-            // Continue with the HTML fallback below.
-        }
-
-        if (emitted) return true
+        val userAgent = requestHeaders()["User-Agent"].orEmpty()
+        val initialHeaders = mapOf(
+            "Accept" to "*/*",
+            "Referer" to playerUrl,
+            "Origin" to "https://vidsrc.party",
+            "User-Agent" to userAgent
+        )
 
         return try {
-            val page = app.get(
-                embedUrl,
-                headers = mapOf(
-                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Referer" to "$mainUrl/",
-                    "User-Agent" to requestHeaders()["User-Agent"].orEmpty()
-                )
+            // The playlist URL itself is hidden in a URL-safe Base64 path segment,
+            // so matching only the literal ".m3u8" suffix would miss it.
+            val playerMediaRequest = Regex(
+                """(?i)(?:/p/[^/]+/|\.m3u8(?:$|[?#]))"""
             )
-            val document = page.document
-            val candidates = linkedSetOf<String>()
-
-            // Static player markup: direct media, source tags, or nested players.
-            document.select("video[src], video source[src], source[src], iframe[src]").forEach { element ->
-                val value = element.attr("src").trim()
-                if (value.isNotBlank()) candidates.add(resolvePlayerUrl(value))
-            }
-
-            // Some player revisions put the URL in data attributes instead.
-            document.select("[data-src], [data-url], [data-link]").forEach { element ->
-                listOf("data-src", "data-url", "data-link").forEach { key ->
-                    val value = element.attr(key).trim()
-                    if (value.isNotBlank() && (value.startsWith("http") || value.startsWith("//") || value.startsWith("/"))) {
-                        candidates.add(resolvePlayerUrl(value))
-                    }
-                }
-            }
-
-            // Last static fallback for HLS/MP4 URLs embedded in inline scripts or JSON.
-            val normalizedHtml = page.text.replace("\\/", "/").replace("\\u0026", "&")
-            val mediaPattern = Regex("""https?://[^\s"'<>]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
-            mediaPattern.findAll(normalizedHtml).forEach { match ->
-                candidates.add(match.value)
-            }
-
-            for (candidate in candidates) {
-                if (!candidate.startsWith("http://") && !candidate.startsWith("https://")) continue
-
-                if (candidate.contains(".m3u8", true) || candidate.contains(".mp4", true)) {
-                    callback(
-                        newExtractorLink(
-                            name,
-                            "$name - Direct source",
-                            candidate,
-                            ExtractorLinkType.VIDEO
-                        ) {
-                            this.referer = embedUrl
-                        }
-                    )
-                    emitted = true
-                } else {
-                    try {
-                        loadExtractor(candidate, embedUrl, subtitleCallback) { link ->
-                            emitted = true
-                            callback(link)
-                        }
-                    } catch (_: Exception) {
-                        // Ignore unsupported player frames and try the next candidate.
-                    }
-                }
-            }
-
-            emitted
-        } catch (_: Exception) {
-            emitted
-        }
-    }
-
-
-    private suspend fun tryVidrock(id: Int, parts: List<String>, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
-        return try {
-            val key = fetchVidrockKey() ?: return false
-            val season = parts.getOrNull(1)?.toIntOrNull()
-            val episode = parts.getOrNull(2)?.toIntOrNull()
-            val kind = if (season != null && episode != null) "tv" else "movie"
-            val plainId = if (kind == "tv") id.toString() + "_" + season + "_" + episode else id.toString()
-            val encryptedId = encryptVidrockId(plainId, key) ?: return false
-            val response = app.get("https://vidrock.net/api/$kind/$encryptedId", headers = mapOf(
-                "User-Agent" to requestHeaders()["User-Agent"].orEmpty(),
-                "Accept" to "application/json,text/plain,*/*;q=0.8",
-                "Origin" to "https://vidrock.net",
-                "Referer" to "https://vidrock.net/"
-            ))
-            if (response.code !in 200..399) return false
-            val candidates = linkedSetOf<String>()
-            fun walk(value: Any?) {
-                when (value) {
-                    is JSONObject -> {
-                        val keys = value.keys()
-                        while (keys.hasNext()) {
-                            val child = value.opt(keys.next())
-                            if (child is String) normalizeVidrockUrl(child)?.let(candidates::add)
-                            walk(child)
-                        }
-                    }
-                    is JSONArray -> for (i in 0 until value.length()) walk(value.opt(i))
-                    is String -> Regex("""(?:https?:)?//[^\s"'<>]+""").findAll(value).forEach {
-                        normalizeVidrockUrl(it.value)?.let(candidates::add)
-                    }
-                }
-            }
-            runCatching { walk(JSONObject(response.text)) }
-            runCatching { walk(JSONArray(response.text)) }
-            Regex("""(?:https?:)?//[^\s"'<>]+""").findAll(response.text).forEach {
-                normalizeVidrockUrl(it.value)?.let(candidates::add)
-            }
-            var found = false
-            for (candidate in candidates) {
-                val lower = candidate.lowercase()
-                if (listOf(".m3u8", ".mp4", ".mkv", ".webm").any { lower.contains(it) }) {
-                    callback(newExtractorLink(name, "$name - Vidrock", candidate, ExtractorLinkType.VIDEO) {
-                        this.referer = "https://vidrock.net/"
-                    })
-                    found = true
-                } else {
-                    runCatching {
-                        loadExtractor(candidate, "https://vidrock.net/", subtitleCallback) { link ->
-                            found = true
-                            callback(link)
-                        }
-                    }
-                }
-            }
-            found
-        } catch (_: Exception) { false }
-    }
-
-    private suspend fun fetchVidrockKey(): String? {
-        return try {
-            val page = app.get("https://vidrock.net/", headers = mapOf(
-                "User-Agent" to requestHeaders()["User-Agent"].orEmpty(),
-                "Accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
-                "Referer" to "https://vidrock.net/"
-            ))
-            if (page.code !in 200..399) return null
-            val scripts = linkedSetOf<String>()
-            page.document.select("script[src]").forEach {
-                val url = it.absUrl("src")
-                if (url.startsWith("http")) scripts.add(url)
-            }
-            val bodies = scripts.take(18).mapNotNull { url ->
-                runCatching { app.get(url, headers = mapOf(
-                    "User-Agent" to requestHeaders()["User-Agent"].orEmpty(),
-                    "Referer" to "https://vidrock.net/"
-                )).text }.getOrNull()
-            }
-            val patterns = listOf(
-                Regex("""(?i)(?:const|let|var)\s+qw\s*=\s*["']([^"']+)["']"""),
-                Regex("""(?i)["']qw["']\s*[:=]\s*["']([^"']+)["']""")
+            val resolver = WebViewResolver(
+                interceptUrl = playerMediaRequest,
+                userAgent = userAgent,
+                useOkhttp = false,
+                timeout = 40_000L
             )
-            for (body in bodies) for (pattern in patterns) {
-                val key = pattern.find(body)?.groupValues?.getOrNull(1)
-                if (!key.isNullOrBlank() && key.length >= 16) return key
+
+            val (intercepted, collected) = resolver.resolveUsingWebView(
+                url = playerUrl,
+                referer = playerUrl,
+                headers = initialHeaders
+            ) { request ->
+                isPlaylistRequest(request.url.toString())
             }
-            null
-        } catch (_: Exception) { null }
-    }
 
-    private fun encryptVidrockId(value: String, key: String): String? = runCatching {
-        val rawKey = key.toByteArray(Charsets.UTF_8)
-        if (rawKey.size < 16) return null
-        val aesKey = if (rawKey.size == 16 || rawKey.size == 24 || rawKey.size == 32) rawKey
-            else MessageDigest.getInstance("SHA-256").digest(rawKey)
-        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(rawKey.copyOfRange(0, 16)))
-        Base64.encodeToString(cipher.doFinal(value.toByteArray(Charsets.UTF_8)),
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-    }.getOrNull()
+            val playlistRequest = intercepted?.takeIf {
+                isPlaylistRequest(it.url.toString())
+            } ?: collected.firstOrNull {
+                isPlaylistRequest(it.url.toString())
+            } ?: return false
 
-    private fun normalizeVidrockUrl(raw: String): String? {
-        val value = raw.trim().trim('"', '\'').replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-        return when {
-            value.startsWith("https://", true) || value.startsWith("http://", true) -> value
-            value.startsWith("//") -> "https:$value"
-            else -> null
+            val playlistUrl = playlistRequest.url.toString()
+            val streamHeaders = initialHeaders.toMutableMap()
+
+            // Preserve the browser's session headers when the player supplied them.
+            listOf("User-Agent", "Referer", "Origin", "Cookie").forEach { header ->
+                playlistRequest.header(header)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { streamHeaders[header] = it }
+            }
+
+            val links = M3u8Helper.generateM3u8(
+                source = name,
+                streamUrl = playlistUrl,
+                referer = playerUrl,
+                headers = streamHeaders,
+                name = "$name - Brelix"
+            )
+
+            links.forEach(callback)
+            links.isNotEmpty()
+        } catch (_: Exception) {
+            false
         }
     }
 
-    private fun resolvePlayerUrl(value: String): String {
-        val clean = value.trim().replace("&amp;", "&")
-        return when {
-            clean.startsWith("https://", true) || clean.startsWith("http://", true) -> clean
-            clean.startsWith("//") -> "https:$clean"
-            clean.startsWith("/") -> "$playerHost$clean"
-            else -> "$playerHost/$clean"
-        }
+    /**
+     * VidSrc Party wraps both the master playlist and every media segment in
+     * /p/{id}/{base64url}. Only stop WebView on the playlist request, not on
+     * the first segment.ts request.
+     */
+    private fun isPlaylistRequest(rawUrl: String): Boolean {
+        if (rawUrl.contains(".m3u8", ignoreCase = true)) return true
+
+        val encodedPayload = rawUrl
+            .substringBefore("#")
+            .substringBefore("?")
+            .substringAfterLast("/")
+            .trim()
+
+        if (encodedPayload.isBlank()) return false
+
+        val decoded = runCatching {
+            val padded = encodedPayload + "=".repeat((4 - encodedPayload.length % 4) % 4)
+            String(
+                Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP),
+                Charsets.UTF_8
+            )
+        }.getOrNull() ?: return false
+
+        return decoded.contains(".m3u8", ignoreCase = true)
     }
 }
