@@ -262,7 +262,7 @@ class VidSrcWinProvider : MainAPI() {
 
         try {
             val brelixResolver = WebViewResolver(
-                interceptUrl = Regex("""(?i)(?:\\.m3u8(?:$|[?#])|/v/[^/?#]+/stream(?:/|$|[?#]))"""),
+                interceptUrl = Regex("""(?i)(?:\.m3u8(?:$|[?#])|/v/[^/?#]+/stream(?:/|$|[?#]))"""),
                 additionalUrls = listOf(
                     Regex("""(?i)/p/[^/]+/"""),
                     Regex("""(?i)/v/[^/]+/stream(?:$|[?#])""")
@@ -322,7 +322,7 @@ class VidSrcWinProvider : MainAPI() {
 
         try {
             val boltPlaylistPattern =
-                Regex("""(?i)^https?://img\\.rousav\\.tech/.+\\.m3u8(?:[?#].*)?$""")
+                Regex("""(?i)^https?://img\.rousav\.tech/.+\.m3u8(?:[?#].*)?$""")
             val boltResolver = WebViewResolver(
                 interceptUrl = boltPlaylistPattern,
                 additionalUrls = listOf(boltPlaylistPattern),
@@ -372,7 +372,7 @@ class VidSrcWinProvider : MainAPI() {
     /** Only accept Bolt's actual HLS playlists, not subtitle or media segments. */
     private fun isBoltPlaylistRequest(rawUrl: String): Boolean {
         return rawUrl.startsWith("https://img.rousav.tech/", ignoreCase = true) &&
-            Regex("""(?i)\\.m3u8(?:$|[?#])""").containsMatchIn(rawUrl)
+            Regex("""(?i)\.m3u8(?:$|[?#])""").containsMatchIn(rawUrl)
     }
 
     /**
