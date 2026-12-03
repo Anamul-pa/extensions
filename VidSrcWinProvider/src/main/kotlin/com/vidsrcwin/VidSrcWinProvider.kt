@@ -232,8 +232,7 @@ class VidSrcWinProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // newEpisode() runs fixUrl() on plain strings. Store episode metadata as
-        // JSON so CloudStream does not prefix it with the provider's mainUrl.
+        // Episode metadata is stored as JSON to avoid fixUrl() changing it.
         val episodeData = runCatching { JSONObject(data) }.getOrNull()
         val legacyParts = data.substringAfterLast("/").split("|")
         val id = episodeData?.optInt("id", 0)?.takeIf { it > 0 }
@@ -244,31 +243,28 @@ class VidSrcWinProvider : MainAPI() {
         val episode = episodeData?.optInt("episode", 0)?.takeIf { it > 0 }
             ?: legacyParts.getOrNull(2)?.toIntOrNull()
 
-        val playerUrl = if (season != null && episode != null) {
+        val isEpisode = season != null && episode != null
+        val userAgent = requestHeaders()["User-Agent"].orEmpty()
+        val emittedLinks = mutableListOf<ExtractorLink>()
+
+        // Source 1: keep the existing Brelix resolver unchanged in behaviour.
+        val brelixPlayerUrl = if (isEpisode) {
             "https://vidsrc.party/tv/$id/$season/$episode"
         } else {
             "https://vidsrc.party/movie/$id"
         }
-
-        val userAgent = requestHeaders()["User-Agent"].orEmpty()
-        val initialHeaders = mapOf(
+        val brelixHeaders = mapOf(
             "Accept" to "*/*",
-            "Referer" to playerUrl,
+            "Referer" to brelixPlayerUrl,
             "Origin" to "https://vidsrc.party",
             "User-Agent" to userAgent
         )
 
-        return try {
-            // The playlist URL itself is hidden in a URL-safe Base64 path segment,
-            // so matching only the literal ".m3u8" suffix would miss it.
-            val resolver = WebViewResolver(
-                // Direct playlist URLs can be intercepted immediately.
+        try {
+            val brelixResolver = WebViewResolver(
                 interceptUrl = Regex("""(?i)(?:\.m3u8(?:$|[?#])|/v/[^/?#]+/stream(?:/|$|[?#]))"""),
-                // Encoded /p/ URLs are collected; the callback stops only on the
-                // request whose Base64 payload decodes to an HLS playlist.
                 additionalUrls = listOf(
                     Regex("""(?i)/p/[^/]+/"""),
-                    // TV episodes can expose the HLS playlist as /v/{id}/stream.
                     Regex("""(?i)/v/[^/]+/stream(?:$|[?#])""")
                 ),
                 userAgent = userAgent,
@@ -276,10 +272,10 @@ class VidSrcWinProvider : MainAPI() {
                 timeout = 40_000L
             )
 
-            val (intercepted, collected) = resolver.resolveUsingWebView(
-                url = playerUrl,
-                referer = playerUrl,
-                headers = initialHeaders
+            val (intercepted, collected) = brelixResolver.resolveUsingWebView(
+                url = brelixPlayerUrl,
+                referer = brelixPlayerUrl,
+                headers = brelixHeaders
             ) { request ->
                 isPlaylistRequest(request.url.toString())
             }
@@ -288,31 +284,95 @@ class VidSrcWinProvider : MainAPI() {
                 isPlaylistRequest(it.url.toString())
             } ?: collected.firstOrNull {
                 isPlaylistRequest(it.url.toString())
-            } ?: return false
-
-            val playlistUrl = playlistRequest.url.toString()
-            val streamHeaders = initialHeaders.toMutableMap()
-
-            // Preserve the browser's session headers when the player supplied them.
-            listOf("User-Agent", "Referer", "Origin", "Cookie").forEach { header ->
-                playlistRequest.header(header)
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { streamHeaders[header] = it }
             }
 
-            val links = M3u8Helper.generateM3u8(
-                source = name,
-                streamUrl = playlistUrl,
-                referer = playerUrl,
-                headers = streamHeaders,
-                name = "$name - Brelix"
+            if (playlistRequest != null) {
+                val streamHeaders = brelixHeaders.toMutableMap()
+                listOf("User-Agent", "Referer", "Origin", "Cookie").forEach { header ->
+                    playlistRequest.header(header)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { streamHeaders[header] = it }
+                }
+
+                emittedLinks += M3u8Helper.generateM3u8(
+                    source = name,
+                    streamUrl = playlistRequest.url.toString(),
+                    referer = brelixPlayerUrl,
+                    headers = streamHeaders,
+                    name = "$name - Brelix"
+                )
+            }
+        } catch (_: Exception) {
+            // A failed Brelix attempt must not prevent the Bolt source below.
+        }
+
+        // Source 2: Bolt. The player creates a per-title, signed M3U8 URL.
+        // Never hardcode the observed api_key or media ID: capture the live URL.
+        val boltPlayerUrl = if (isEpisode) {
+            "https://vidbolt.xyz/tv/$id/$season/$episode"
+        } else {
+            "https://vidbolt.xyz/movie/$id"
+        }
+        val boltHeaders = mapOf(
+            "Accept" to "*/*",
+            "Referer" to "https://vidbolt.xyz/",
+            "Origin" to "https://vidbolt.xyz",
+            "User-Agent" to userAgent
+        )
+
+        try {
+            val boltPlaylistPattern =
+                Regex("""(?i)^https?://img\.rousav\.tech/.+\.m3u8(?:[?#].*)?$""")
+            val boltResolver = WebViewResolver(
+                interceptUrl = boltPlaylistPattern,
+                additionalUrls = listOf(boltPlaylistPattern),
+                userAgent = userAgent,
+                useOkhttp = false,
+                timeout = 40_000L
             )
 
-            links.forEach(callback)
-            links.isNotEmpty()
+            val (intercepted, collected) = boltResolver.resolveUsingWebView(
+                url = boltPlayerUrl,
+                referer = boltPlayerUrl,
+                headers = boltHeaders
+            ) { request ->
+                isBoltPlaylistRequest(request.url.toString())
+            }
+
+            val playlistRequest = intercepted?.takeIf {
+                isBoltPlaylistRequest(it.url.toString())
+            } ?: collected.firstOrNull {
+                isBoltPlaylistRequest(it.url.toString())
+            }
+
+            if (playlistRequest != null) {
+                val streamHeaders = boltHeaders.toMutableMap()
+                listOf("User-Agent", "Referer", "Origin", "Cookie").forEach { header ->
+                    playlistRequest.header(header)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { streamHeaders[header] = it }
+                }
+
+                emittedLinks += M3u8Helper.generateM3u8(
+                    source = name,
+                    streamUrl = playlistRequest.url.toString(),
+                    referer = "https://vidbolt.xyz/",
+                    headers = streamHeaders,
+                    name = "$name - Bolt"
+                )
+            }
         } catch (_: Exception) {
-            false
+            // Bolt may be unavailable for a title; keep any Brelix link usable.
         }
+
+        emittedLinks.forEach(callback)
+        return emittedLinks.isNotEmpty()
+    }
+
+    /** Only accept Bolt's actual HLS playlists, not subtitle or media segments. */
+    private fun isBoltPlaylistRequest(rawUrl: String): Boolean {
+        return rawUrl.startsWith("https://img.rousav.tech/", ignoreCase = true) &&
+            Regex("""(?i)\.m3u8(?:$|[?#])""").containsMatchIn(rawUrl)
     }
 
     /**
