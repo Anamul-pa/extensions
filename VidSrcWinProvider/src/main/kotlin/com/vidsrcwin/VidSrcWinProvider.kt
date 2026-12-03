@@ -1,10 +1,15 @@
 package com.vidsrcwin
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class VidSrcWinProvider : MainAPI() {
     override var mainUrl = "https://vidsrc.win"
@@ -236,6 +241,9 @@ class VidSrcWinProvider : MainAPI() {
             "$playerHost/embed/movie/$id"
         }
 
+        // Experimental Vidrock resolver fallback, using the approach observed in Zoryva.
+        if (tryVidrock(id, parts, subtitleCallback, callback)) return true
+
         var emitted = false
 
         // Let CloudStream's supported extractors handle the player if possible.
@@ -315,6 +323,116 @@ class VidSrcWinProvider : MainAPI() {
             emitted
         } catch (_: Exception) {
             emitted
+        }
+    }
+
+
+    private suspend fun tryVidrock(id: Int, parts: List<String>, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        return try {
+            val key = fetchVidrockKey() ?: return false
+            val season = parts.getOrNull(1)?.toIntOrNull()
+            val episode = parts.getOrNull(2)?.toIntOrNull()
+            val kind = if (season != null && episode != null) "tv" else "movie"
+            val plainId = if (kind == "tv") id.toString() + "_" + season + "_" + episode else id.toString()
+            val encryptedId = encryptVidrockId(plainId, key) ?: return false
+            val response = app.get("https://vidrock.net/api/$kind/$encryptedId", headers = mapOf(
+                "User-Agent" to requestHeaders()["User-Agent"].orEmpty(),
+                "Accept" to "application/json,text/plain,*/*;q=0.8",
+                "Origin" to "https://vidrock.net",
+                "Referer" to "https://vidrock.net/"
+            ))
+            if (response.code !in 200..399) return false
+            val candidates = linkedSetOf<String>()
+            fun walk(value: Any?) {
+                when (value) {
+                    is JSONObject -> {
+                        val keys = value.keys()
+                        while (keys.hasNext()) {
+                            val child = value.opt(keys.next())
+                            if (child is String) normalizeVidrockUrl(child)?.let(candidates::add)
+                            walk(child)
+                        }
+                    }
+                    is JSONArray -> for (i in 0 until value.length()) walk(value.opt(i))
+                    is String -> Regex("""(?:https?:)?//[^\s"'<>]+""").findAll(value).forEach {
+                        normalizeVidrockUrl(it.value)?.let(candidates::add)
+                    }
+                }
+            }
+            runCatching { walk(JSONObject(response.text)) }
+            runCatching { walk(JSONArray(response.text)) }
+            Regex("""(?:https?:)?//[^\s"'<>]+""").findAll(response.text).forEach {
+                normalizeVidrockUrl(it.value)?.let(candidates::add)
+            }
+            var found = false
+            for (candidate in candidates) {
+                val lower = candidate.lowercase()
+                if (listOf(".m3u8", ".mp4", ".mkv", ".webm").any { lower.contains(it) }) {
+                    callback(newExtractorLink(name, "$name - Vidrock", candidate, ExtractorLinkType.VIDEO) {
+                        this.referer = "https://vidrock.net/"
+                    })
+                    found = true
+                } else {
+                    runCatching {
+                        loadExtractor(candidate, "https://vidrock.net/", subtitleCallback) { link ->
+                            found = true
+                            callback(link)
+                        }
+                    }
+                }
+            }
+            found
+        } catch (_: Exception) { false }
+    }
+
+    private suspend fun fetchVidrockKey(): String? {
+        return try {
+            val page = app.get("https://vidrock.net/", headers = mapOf(
+                "User-Agent" to requestHeaders()["User-Agent"].orEmpty(),
+                "Accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
+                "Referer" to "https://vidrock.net/"
+            ))
+            if (page.code !in 200..399) return null
+            val scripts = linkedSetOf<String>()
+            page.document.select("script[src]").forEach {
+                val url = it.absUrl("src")
+                if (url.startsWith("http")) scripts.add(url)
+            }
+            val bodies = scripts.take(18).mapNotNull { url ->
+                runCatching { app.get(url, headers = mapOf(
+                    "User-Agent" to requestHeaders()["User-Agent"].orEmpty(),
+                    "Referer" to "https://vidrock.net/"
+                )).text }.getOrNull()
+            }
+            val patterns = listOf(
+                Regex("""(?i)(?:const|let|var)\s+qw\s*=\s*["']([^"']+)["']"""),
+                Regex("""(?i)["']qw["']\s*[:=]\s*["']([^"']+)["']""")
+            )
+            for (body in bodies) for (pattern in patterns) {
+                val key = pattern.find(body)?.groupValues?.getOrNull(1)
+                if (!key.isNullOrBlank() && key.length >= 16) return key
+            }
+            null
+        } catch (_: Exception) { null }
+    }
+
+    private fun encryptVidrockId(value: String, key: String): String? = runCatching {
+        val rawKey = key.toByteArray(Charsets.UTF_8)
+        if (rawKey.size < 16) return null
+        val aesKey = if (rawKey.size == 16 || rawKey.size == 24 || rawKey.size == 32) rawKey
+            else MessageDigest.getInstance("SHA-256").digest(rawKey)
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(rawKey.copyOfRange(0, 16)))
+        Base64.encodeToString(cipher.doFinal(value.toByteArray(Charsets.UTF_8)),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }.getOrNull()
+
+    private fun normalizeVidrockUrl(raw: String): String? {
+        val value = raw.trim().trim('"', '\'').replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+        return when {
+            value.startsWith("https://", true) || value.startsWith("http://", true) -> value
+            value.startsWith("//") -> "https:$value"
+            else -> null
         }
     }
 
