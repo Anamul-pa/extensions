@@ -42,8 +42,7 @@ jobs:
               :HindiDubAnime:make \
               :TMDBEmbedProvider:make \
               :VidSrcWinProvider:make \
-              :MovieLinkBDProvider:make \
-              :InternetArchiveProvider:make; then
+              :MovieLinkBDProvider:make; then
               break
             fi
 
@@ -73,7 +72,7 @@ jobs:
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
           cp -f VidSrcWinProvider/build/*.cs3 temp_builds/
           cp -f MovieLinkBDProvider/build/*.cs3 temp_builds/
-          cp -f InternetArchiveProvider/build/*.cs3 temp_builds/
+          rm -f temp_builds/InternetArchiveProvider.cs3
 
           cp -f plugins.json temp_builds/plugins.json
 
