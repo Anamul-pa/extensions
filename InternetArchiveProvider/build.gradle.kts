@@ -1,23 +1,25 @@
-// Use an integer for version numbers
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
 version = 1
 
+android {
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+}
+
+tasks.withType<KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_11)
+    }
+}
+
 cloudstream {
-    // All of these properties are optional, you can safely remove any of them.
-
-    description = "Watch content from the Internet Archive at archive.org"
-    authors = listOf("Luna712")
-
-    /**
-     * Status int as one of the following:
-     * 0: Down
-     * 1: Ok
-     * 2: Slow
-     * 3: Beta-only
-     */
-    status = 1 // Will be 3 if unspecified
-
-    tvTypes = listOf("Others")
-    iconUrl = "https://www.google.com/s2/favicons?domain=archive.org&sz=%size%"
-
-    isCrossPlatform = true
+    description = "Internet Archive public-domain and permissively licensed movie provider"
+    language = "en"
+    authors = listOf("Anamul")
+    status = 1
+    tvTypes = listOf("Movie")
 }

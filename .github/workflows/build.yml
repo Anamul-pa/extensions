@@ -30,6 +30,8 @@ jobs:
       - name: Build Extensions
         run: |
           chmod +x gradlew
+          # Remove stale module outputs so deleted Kotlin classes cannot remain in D8 inputs.
+          rm -rf ./*/build
 
           for attempt in 1 2 3 4 5; do
             echo "Build attempt $attempt of 5"
@@ -40,7 +42,8 @@ jobs:
               :HindiDubAnime:make \
               :TMDBEmbedProvider:make \
               :VidSrcWinProvider:make \
-              :MovieLinkBDProvider:make; then
+              :MovieLinkBDProvider:make \
+              :InternetArchiveProvider:make; then
               break
             fi
 
@@ -70,6 +73,7 @@ jobs:
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
           cp -f VidSrcWinProvider/build/*.cs3 temp_builds/
           cp -f MovieLinkBDProvider/build/*.cs3 temp_builds/
+          cp -f InternetArchiveProvider/build/*.cs3 temp_builds/
 
           cp -f plugins.json temp_builds/plugins.json
 

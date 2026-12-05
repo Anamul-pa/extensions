@@ -82,5 +82,19 @@
     "description": "MovieLinkBD public catalogue browser. Official webpage links only; no video playback or downloads.",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MovieLinkBDProvider.cs3",
     "name": "MovieLinkBD Catalogue"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "en",
+    "authors": ["Anamul"],
+    "tvTypes": ["Movie"],
+    "version": 1,
+    "internalName": "InternetArchiveProvider",
+    "description": "Internet Archive movies with declared public-domain or permissive Creative Commons licenses.",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/InternetArchiveProvider.cs3",
+    "name": "Internet Archive"
   }
 ]
