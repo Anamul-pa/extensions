@@ -65,11 +65,11 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
           rm -f temp_builds/VidSrcProvider.cs3
+          rm -f temp_builds/VidSrcWinProvider.cs3
           cp -f NovaHdProvider/build/*.cs3 temp_builds/
           cp -f FlaxferProvider/build/*.cs3 temp_builds/
           cp -f HindiDubAnime/build/*.cs3 temp_builds/
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
-          cp -f VidSrcWinProvider/build/*.cs3 temp_builds/
           rm -f temp_builds/MovieLinkBDProvider.cs3
           rm -f temp_builds/InternetArchiveProvider.cs3
 
