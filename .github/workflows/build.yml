@@ -40,8 +40,7 @@ jobs:
               :NovaHdProvider:make \
               :FlaxferProvider:make \
               :HindiDubAnime:make \
-              :TMDBEmbedProvider:make \
-              :VidSrcWinProvider:make; then
+              :TMDBEmbedProvider:make; then
               break
             fi
 
