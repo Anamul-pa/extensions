@@ -315,11 +315,13 @@ class VidSrcWinProvider : MainAPI() {
         } else {
             "https://vidbolt.xyz/movie/$id"
         }
+        // Let Android WebView use its native user agent for Bolt. The old
+        // desktop Chrome UA was copied from the catalogue request and can make
+        // the embedded HLS player behave differently from a real mobile browser.
         val boltHeaders = mapOf(
             "Accept" to "*/*",
             "Referer" to "https://vidbolt.xyz/",
-            "Origin" to "https://vidbolt.xyz",
-            "User-Agent" to userAgent
+            "Origin" to "https://vidbolt.xyz"
         )
 
         try {
@@ -328,9 +330,9 @@ class VidSrcWinProvider : MainAPI() {
             val boltResolver = WebViewResolver(
                 interceptUrl = boltPlaylistPattern,
                 additionalUrls = listOf(boltPlaylistPattern),
-                userAgent = userAgent,
+                userAgent = null,
                 useOkhttp = false,
-                timeout = 25_000L
+                timeout = 35_000L
             )
 
             val (intercepted, collected) = boltResolver.resolveUsingWebView(
