@@ -294,15 +294,15 @@ class VidSrcWinProvider : MainAPI() {
                         ?.let { streamHeaders[header] = it }
                 }
 
-                val brelixLink = M3u8Helper.generateM3u8(
+                val brelixLinks = M3u8Helper.generateM3u8(
                     source = "$name - Brelix",
                     streamUrl = playlistRequest.url.toString(),
                     referer = brelixPlayerUrl,
                     headers = streamHeaders,
                     name = "Brelix"
                 )
-                emittedLinks += brelixLink
-                callback(brelixLink)
+                emittedLinks += brelixLinks
+                brelixLinks.forEach(callback)
             }
         } catch (_: Exception) {
             // A failed Brelix attempt must not prevent the Bolt source below.
@@ -355,15 +355,15 @@ class VidSrcWinProvider : MainAPI() {
                         ?.let { streamHeaders[header] = it }
                 }
 
-                val boltLink = M3u8Helper.generateM3u8(
+                val boltLinks = M3u8Helper.generateM3u8(
                     source = "$name - Bolt",
                     streamUrl = playlistRequest.url.toString(),
                     referer = "https://vidbolt.xyz/",
                     headers = streamHeaders,
                     name = "Bolt"
                 )
-                emittedLinks += boltLink
-                callback(boltLink)
+                emittedLinks += boltLinks
+                boltLinks.forEach(callback)
             }
         } catch (_: Exception) {
             // Bolt may be unavailable for a title; keep any Brelix link usable.
