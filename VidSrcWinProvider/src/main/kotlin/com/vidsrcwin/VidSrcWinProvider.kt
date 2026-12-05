@@ -294,13 +294,15 @@ class VidSrcWinProvider : MainAPI() {
                         ?.let { streamHeaders[header] = it }
                 }
 
-                emittedLinks += M3u8Helper.generateM3u8(
-                    source = name,
+                val brelixLink = M3u8Helper.generateM3u8(
+                    source = "$name - Brelix",
                     streamUrl = playlistRequest.url.toString(),
                     referer = brelixPlayerUrl,
                     headers = streamHeaders,
-                    name = "$name - Brelix"
+                    name = "Brelix"
                 )
+                emittedLinks += brelixLink
+                callback(brelixLink)
             }
         } catch (_: Exception) {
             // A failed Brelix attempt must not prevent the Bolt source below.
@@ -328,7 +330,7 @@ class VidSrcWinProvider : MainAPI() {
                 additionalUrls = listOf(boltPlaylistPattern),
                 userAgent = userAgent,
                 useOkhttp = false,
-                timeout = 40_000L
+                timeout = 25_000L
             )
 
             val (intercepted, collected) = boltResolver.resolveUsingWebView(
@@ -353,19 +355,20 @@ class VidSrcWinProvider : MainAPI() {
                         ?.let { streamHeaders[header] = it }
                 }
 
-                emittedLinks += M3u8Helper.generateM3u8(
-                    source = name,
+                val boltLink = M3u8Helper.generateM3u8(
+                    source = "$name - Bolt",
                     streamUrl = playlistRequest.url.toString(),
                     referer = "https://vidbolt.xyz/",
                     headers = streamHeaders,
-                    name = "$name - Bolt"
+                    name = "Bolt"
                 )
+                emittedLinks += boltLink
+                callback(boltLink)
             }
         } catch (_: Exception) {
             // Bolt may be unavailable for a title; keep any Brelix link usable.
         }
 
-        emittedLinks.forEach(callback)
         return emittedLinks.isNotEmpty()
     }
 
