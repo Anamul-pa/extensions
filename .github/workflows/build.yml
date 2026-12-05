@@ -30,6 +30,8 @@ jobs:
       - name: Build Extensions
         run: |
           chmod +x gradlew
+          # Remove stale module outputs so deleted Kotlin classes cannot remain in D8 inputs.
+          rm -rf ./*/build
 
           for attempt in 1 2 3 4 5; do
             echo "Build attempt $attempt of 5"
