@@ -141,20 +141,22 @@ class MovieBoxXProvider : MainAPI() {
                     val episodes = mutableListOf<Episode>()
                     val seasons = json.optJSONArray("seasons") ?: JSONArray()
                     for (i in 0 until seasons.length()) {
-                        val season = seasons.optJSONObject(i) ?: continue
-                        val sn = season.optInt("season_number", 0)
+                        val seasonObject = seasons.optJSONObject(i) ?: continue
+                        val sn = seasonObject.optInt("season_number", 0)
                         if (sn <= 0) continue
                         try {
-                            val sj = JSONObject(app.get("$tmdb/api/tmdb/tv/$id/season/$sn").text)
-                            val eps = sj.optJSONArray("episodes") ?: continue
+                            val seasonResponse = JSONObject(app.get("$tmdb/api/tmdb/tv/$id/season/$sn").text)
+                            val eps = seasonResponse.optJSONArray("episodes") ?: continue
                             for (j in 0 until eps.length()) {
                                 val ep = eps.optJSONObject(j) ?: continue
                                 val en = ep.optInt("episode_number", 0)
                                 if (en <= 0) continue
                                 episodes.add(newEpisode("mbx:metadata-only") {
-                                    name = str(ep, "name") ?: "Episode $en"; season = sn; episode = en
+                                    this.name = str(ep, "name") ?: "Episode $en"
+                                    this.season = sn
+                                    this.episode = en
                                     description = str(ep, "overview")
-                                    posterUrl = poster(str(ep, "still_path")) ?: posterUrl
+                                    this.posterUrl = poster(str(ep, "still_path")) ?: posterUrl
                                 })
                             }
                         } catch (_: Exception) { }
