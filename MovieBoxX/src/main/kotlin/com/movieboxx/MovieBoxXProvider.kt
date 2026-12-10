@@ -11,7 +11,7 @@ import java.net.URLEncoder
  * No unverified stream resolver or fabricated playable episode URL is included.
  */
 class MovieBoxXProvider : MainAPI() {
-    override var mainUrl = "https://api.tvmaze.com"
+    override var mainUrl = "https://tmdb-embed-api-28es.onrender.com"
     override var name = "MovieBoxX"
     override var lang = "en"
     override val hasMainPage = true
@@ -37,7 +37,7 @@ class MovieBoxXProvider : MainAPI() {
         val movie = type.equals("movie", true)
         if (!movie && !type.equals("tv", true)) return null
         val title = str(o, "title") ?: str(o, "name") ?: return null
-        val url = if (movie) "mbx:movie:$id" else "mbx:tmdbtv:$id"
+        val url = if (movie) "$mainUrl/movie/$id" else "$mainUrl/tv/$id"
         return if (movie) newMovieSearchResponse(title, url, TvType.Movie) {
             posterUrl = poster(str(o, "poster_path"))
         } else newTvSeriesSearchResponse(title, url, TvType.TvSeries) {
@@ -48,7 +48,7 @@ class MovieBoxXProvider : MainAPI() {
         val id = o.optInt("id", 0)
         val title = str(o, "name") ?: return null
         if (id <= 0) return null
-        return newTvSeriesSearchResponse(title, "mbx:tvmaze:$id", TvType.TvSeries) {
+        return newTvSeriesSearchResponse(title, "$mainUrl/tvmaze/$id", TvType.TvSeries) {
             posterUrl = tvPoster(o)
             year = str(o, "premiered")?.take(4)?.toIntOrNull()
         }
@@ -58,7 +58,7 @@ class MovieBoxXProvider : MainAPI() {
         if (id <= 0) return null
         val title = str(o, "title_english") ?: str(o, "title") ?: "Anime $id"
         val image = o.optJSONObject("images")?.optJSONObject("jpg")?.optString("image_url")
-        return newAnimeSearchResponse(title, "mbx:anime:$id", TvType.Anime) {
+        return newAnimeSearchResponse(title, "$mainUrl/anime/$id", TvType.Anime) {
             posterUrl = image?.takeIf { it.startsWith("http") }
         }
     }
@@ -122,8 +122,8 @@ class MovieBoxXProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? = try {
         when {
-            url.startsWith("mbx:movie:") || url.startsWith("mbx:tmdbtv:") -> {
-                val movie = url.startsWith("mbx:movie:")
+            url.startsWith("$mainUrl/movie/") || url.startsWith("$mainUrl/tv/") -> {
+                val movie = url.startsWith("$mainUrl/movie/")
                 val id = url.substringAfterLast(":").toIntOrNull() ?: return null
                 val endpoint = if (movie) "$tmdb/api/tmdb/movie/$id" else "$tmdb/api/tmdb/tv/$id"
                 val json = JSONObject(app.get(endpoint).text)
@@ -167,7 +167,7 @@ class MovieBoxXProvider : MainAPI() {
                     }
                 }
             }
-            url.startsWith("mbx:tvmaze:") -> {
+            url.startsWith("$mainUrl/tvmaze/") -> {
                 val id = url.substringAfterLast(":").toIntOrNull() ?: return null
                 val json = JSONObject(app.get("$tvmaze/shows/$id?embed=episodes").text)
                 val title = str(json, "name") ?: return null
@@ -189,7 +189,7 @@ class MovieBoxXProvider : MainAPI() {
                     year = str(json, "premiered")?.take(4)?.toIntOrNull()
                 }
             }
-            url.startsWith("mbx:anime:") -> {
+            url.startsWith("$mainUrl/anime/") -> {
                 val id = url.substringAfterLast(":").toIntOrNull() ?: return null
                 val json = JSONObject(app.get("$jikan/anime/$id/full").text)
                 val data = json.optJSONObject("data") ?: return null
