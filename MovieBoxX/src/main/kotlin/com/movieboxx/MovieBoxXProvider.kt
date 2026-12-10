@@ -116,7 +116,7 @@ class MovieBoxXProvider : MainAPI() {
                 for (n in 1..total) eps.add(newEpisode("jikan:$id:$n") {
                     name = "Episode $n"; episode = n
                 })
-                newAnimeLoadResponse(title, url, TvType.Anime, eps) {
+                newAnimeLoadResponse(title, url, TvType.Anime, false, eps) {
                     posterUrl = poster; plot = synopsis; this.year = year
                 }
             } else if (url.startsWith("archive:")) {
