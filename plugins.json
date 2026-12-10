@@ -74,5 +74,25 @@
     "description": "TMDB Embed API Movies and TV Series Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/TMDBEmbedProvider.cs3",
     "name": "TMDB Embed"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "en",
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries",
+      "Anime"
+    ],
+    "version": 1,
+    "internalName": "MovieBoxX",
+    "description": "MovieBoxX free Movie, TV and Anime discovery; playback only for verified public-domain/Creative Commons Archive items",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MovieBoxX.cs3",
+    "name": "MovieBoxX"
   }
 ]

@@ -40,7 +40,8 @@ jobs:
               :NovaHdProvider:make \
               :FlaxferProvider:make \
               :HindiDubAnime:make \
-              :TMDBEmbedProvider:make; then
+              :TMDBEmbedProvider:make \
+              :MovieBoxX:make; then
               break
             fi
 
@@ -69,6 +70,7 @@ jobs:
           cp -f FlaxferProvider/build/*.cs3 temp_builds/
           cp -f HindiDubAnime/build/*.cs3 temp_builds/
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
+          cp -f MovieBoxX/build/*.cs3 temp_builds/
           rm -f temp_builds/MovieLinkBDProvider.cs3
           rm -f temp_builds/InternetArchiveProvider.cs3
 
