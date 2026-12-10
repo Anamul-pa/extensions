@@ -124,7 +124,7 @@ class MovieBoxXProvider : MainAPI() {
         when {
             url.startsWith("$mainUrl/movie/") || url.startsWith("$mainUrl/tv/") -> {
                 val movie = url.startsWith("$mainUrl/movie/")
-                val id = url.substringAfterLast(":").toIntOrNull() ?: return null
+                val id = url.substringAfterLast("/").toIntOrNull() ?: return null
                 val endpoint = if (movie) "$tmdb/api/tmdb/movie/$id" else "$tmdb/api/tmdb/tv/$id"
                 val json = JSONObject(app.get(endpoint).text)
                 if (!json.optBoolean("success")) return null
