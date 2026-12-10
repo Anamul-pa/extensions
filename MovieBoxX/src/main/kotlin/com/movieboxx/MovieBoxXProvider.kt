@@ -168,7 +168,7 @@ class MovieBoxXProvider : MainAPI() {
                 }
             }
             url.startsWith("$mainUrl/tvmaze/") -> {
-                val id = url.substringAfterLast(":").toIntOrNull() ?: return null
+                val id = url.substringAfterLast("/").toIntOrNull() ?: return null
                 val json = JSONObject(app.get("$tvmaze/shows/$id?embed=episodes").text)
                 val title = str(json, "name") ?: return null
                 val arr = json.optJSONObject("_embedded")?.optJSONArray("episodes") ?: JSONArray()
@@ -190,7 +190,7 @@ class MovieBoxXProvider : MainAPI() {
                 }
             }
             url.startsWith("$mainUrl/anime/") -> {
-                val id = url.substringAfterLast(":").toIntOrNull() ?: return null
+                val id = url.substringAfterLast("/").toIntOrNull() ?: return null
                 val json = JSONObject(app.get("$jikan/anime/$id/full").text)
                 val data = json.optJSONObject("data") ?: return null
                 val title = str(data, "title_english") ?: str(data, "title") ?: "Anime $id"
