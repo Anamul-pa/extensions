@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
-version = 1
+version = 2
 
 android {
     compileOptions {
@@ -15,7 +15,7 @@ tasks.withType<KotlinCompile>().configureEach {
 }
 
 cloudstream {
-    description = "MovieBoxX: free Movie, TV and Anime discovery with verified public-domain playback"
+    description = "MovieBoxX: current Movie, TV and Anime discovery and metadata"
     language = "en"
     authors = listOf("Anamul")
     status = 1
