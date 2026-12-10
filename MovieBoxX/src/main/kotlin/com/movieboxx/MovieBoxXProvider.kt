@@ -116,8 +116,11 @@ class MovieBoxXProvider : MainAPI() {
                 for (n in 1..total) eps.add(newEpisode("jikan:$id:$n") {
                     name = "Episode $n"; episode = n
                 })
-                newAnimeLoadResponse(title, url, TvType.Anime, false, eps) {
-                    posterUrl = poster; plot = synopsis; this.year = year
+                newAnimeLoadResponse(title, url, TvType.Anime) {
+                    this.posterUrl = poster
+                    this.plot = synopsis
+                    this.year = year
+                    addEpisodes(DubStatus.Subbed, eps)
                 }
             } else if (url.startsWith("archive:")) {
                 val id = url.substringAfter("archive:")
