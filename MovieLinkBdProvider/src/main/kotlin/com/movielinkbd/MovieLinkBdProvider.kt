@@ -1,5 +1,6 @@
 package com.movielinkbd
 
+import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
@@ -16,6 +17,7 @@ class MovieLinkBdProvider : MainAPI() {
     private val yearRegex = Regex("(19|20)\\d{2}")
     private val epNumRegex = Regex("Ep(?:isode)?\\s*0*(\\d+)", RegexOption.IGNORE_CASE)
     private val mediaUrlRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
+    private val iframeUrlRegex = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Recently Updated",
@@ -214,6 +216,28 @@ class MovieLinkBdProvider : MainAPI() {
         }
     }
 
+    private fun decodeMlbdLink(b64: String?, seedHex: String?, roundsStr: String?): String? {
+        if (b64.isNullOrBlank()) return null
+        return try {
+            var x = (seedHex?.trim()?.toLongOrNull(16) ?: 0L) and 0xFFFFFFFFL
+            val rounds = roundsStr?.trim()?.toIntOrNull() ?: 0
+            for (i in 0 until rounds) {
+                x = (x * 1103515245L + 12345L) and 0xFFFFFFFFL
+            }
+            val raw = Base64.decode(b64.trim(), Base64.DEFAULT)
+            val sb = StringBuilder(raw.size)
+            for (byte in raw) {
+                x = (x * 1103515245L + 12345L) and 0xFFFFFFFFL
+                val keyByte = ((x ushr 16) and 255L).toInt()
+                val decodedChar = ((byte.toInt() and 0xFF) xor keyByte).toChar()
+                sb.append(decodedChar)
+            }
+            sb.toString().trim().takeIf { it.startsWith("http") || it.startsWith("/") }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -222,21 +246,47 @@ class MovieLinkBdProvider : MainAPI() {
     ): Boolean {
         val doc = app.get(data).document
         var found = false
+        val visitedUrls = HashSet<String>()
 
-        val iframes = doc.select("iframe[src], iframe[data-src]")
+        // 1. Watch player iframe (#mlbdHdFrame or other iframes)
+        val iframes = doc.select("#mlbdHdFrame[src], iframe[src], iframe[data-src]")
         for (iframe in iframes) {
             val rawSrc = iframe.attr("src").ifBlank { iframe.attr("data-src") }
-            val src = fixUrlNull(rawSrc) ?: continue
-            if (!src.contains("googletagmanager") && !src.contains("facebook.com")) {
-                if (handleEmbedOrDirect(src, data, subtitleCallback, callback)) {
+            val resolvedSrc = fixUrlNull(rawSrc) ?: continue
+            if (resolvedSrc.contains("youtube-nocookie.com/embed/") ||
+                resolvedSrc.contains("googletagmanager") ||
+                resolvedSrc.contains("facebook.com")
+            ) {
+                continue
+            }
+            if (visitedUrls.add(resolvedSrc)) {
+                if (handleEmbedOrDirect(resolvedSrc, data, subtitleCallback, callback)) {
                     found = true
                 }
             }
         }
 
-        val html = doc.html()
-        val directUrls = mediaUrlRegex.findAll(html).map { it.value }.distinct().toList()
+        // 2. Decoded a[data-dl] download/stream links
+        val dlElements = doc.select("a[data-dl]")
+        for (dlEl in dlElements) {
+            val label = dlEl.text().replace(Regex("\\s+"), " ").trim().ifBlank { "$name Link" }
+            val decoded = decodeMlbdLink(
+                b64 = dlEl.attr("data-dl"),
+                seedHex = dlEl.attr("data-ds"),
+                roundsStr = dlEl.attr("data-dr")
+            )
+            val resolvedUrl = fixUrlNull(decoded) ?: continue
+            if (visitedUrls.add(resolvedUrl)) {
+                if (handleEmbedOrDirect(resolvedUrl, data, subtitleCallback, callback, label)) {
+                    found = true
+                }
+            }
+        }
+
+        // 3. Direct stream links inside page HTML
+        val directUrls = mediaUrlRegex.findAll(doc.html()).map { it.value }.distinct().toList()
         for (streamUrl in directUrls) {
+            if (!visitedUrls.add(streamUrl)) continue
             val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
             callback.invoke(
                 newExtractorLink(
@@ -249,18 +299,66 @@ class MovieLinkBdProvider : MainAPI() {
             found = true
         }
 
-        val actionLinks = doc.select("a[href*='/download'], a[href*='/watch'], a[href*='/stream'], a[href*='/play'], a[href*='/go2link'], a[href*='/open'], a[href*='/file']")
-        for (linkEl in actionLinks) {
-            val href = fixUrlNull(linkEl.attr("href")) ?: continue
-            if (href == data) continue
-            if (!href.startsWith(mainUrl)) {
-                if (handleEmbedOrDirect(href, data, subtitleCallback, callback)) {
-                    found = true
-                }
-            }
-        }
-
         return found
     }
 
     private suspend fun handleEmbedOrDirect(
+        url: String,
+        referer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+        customName: String = name
+    ): Boolean {
+        val cleanUrl = url.trim()
+        if (cleanUrl.contains(".m3u8", ignoreCase = true) || cleanUrl.contains(".mp4", ignoreCase = true)) {
+            val isM3u8 = cleanUrl.contains(".m3u8", ignoreCase = true)
+            callback.invoke(
+                newExtractorLink(
+                    source = name,
+                    name = customName,
+                    url = cleanUrl,
+                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                )
+            )
+            return true
+        }
+
+        if (loadExtractor(cleanUrl, referer, subtitleCallback, callback)) {
+            return true
+        }
+
+        // If /p/... or intermediate page returns HTML containing direct media or another iframe
+        if (cleanUrl.startsWith(mainUrl)) {
+            return try {
+                val subHtml = app.get(cleanUrl, referer = referer).text
+                var subFound = false
+
+                for (match in mediaUrlRegex.findAll(subHtml)) {
+                    val mediaUrl = match.value
+                    val isM3u8 = mediaUrl.contains(".m3u8", ignoreCase = true)
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = "$customName Stream",
+                            url = mediaUrl,
+                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        )
+                    )
+                    subFound = true
+                }
+
+                for (match in iframeUrlRegex.findAll(subHtml)) {
+                    val innerSrc = fixUrlNull(match.groupValues.getOrNull(1)) ?: continue
+                    if (innerSrc != cleanUrl && loadExtractor(innerSrc, cleanUrl, subtitleCallback, callback)) {
+                        subFound = true
+                    }
+                }
+                subFound
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        return false
+    }
+}
