@@ -15,7 +15,7 @@ class MovieLinkBdProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime)
 
     private val yearRegex = Regex("(19|20)\\d{2}")
-    private val epNumRegex = Regex("Ep(?:isode)?\\s*0*(\\d+)", RegexOption.IGNORE_CASE)
+    private val epNumRegex = Regex("(\\d+)")
     private val mediaUrlRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
     private val iframeUrlRegex = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
@@ -150,9 +150,13 @@ class MovieLinkBdProvider : MainAPI() {
             }
         }
 
-        val episodeAnchors = doc.select("a[href*='/episode/'], a[href*='/ep/'], a[href*='/watch/'], .episode-list a[href], .episodes a[href]")
+        val hdEpButtons = doc.select("#mlbdHdGrid .mlbd-hdep, .mlbd-hdeps-grid .mlbd-hdep")
+        val epCards = doc.select("#mlbdEpisodeDownloadGrid .ep-card, .ep-card")
         val isAnime = url.contains("/anime/")
-        val isTv = url.contains("/series/") || url.contains("/drama/") || episodeAnchors.isNotEmpty()
+        val isTv = url.contains("/series/") ||
+            url.contains("/drama/") ||
+            hdEpButtons.isNotEmpty() ||
+            epCards.isNotEmpty()
 
         if (!isTv && !isAnime) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
@@ -165,24 +169,53 @@ class MovieLinkBdProvider : MainAPI() {
         }
 
         val episodes = mutableListOf<Episode>()
-        val seenEpUrls = HashSet<String>()
-        var epCounter = 1
-        for (epEl in episodeAnchors) {
-            val epUrl = fixUrlNull(epEl.attr("href")) ?: continue
-            if (epUrl == url || !seenEpUrls.add(epUrl)) continue
-            val rawEpTitle = epEl.text().replace(Regex("\\s+"), " ").trim()
-            val epNum = epNumRegex.find(rawEpTitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: epCounter
-            val epName = rawEpTitle.ifBlank { "Episode $epNum" }
+        val seenEpKeys = HashSet<String>()
 
-            episodes.add(
-                newEpisode(epUrl) {
-                    name = epName
-                    season = 1
-                    episode = epNum
-                    posterUrl = poster
+        if (hdEpButtons.isNotEmpty()) {
+            for (idx in hdEpButtons.indices) {
+                val btn = hdEpButtons[idx]
+                val epNum = btn.attr("data-num").trim().toIntOrNull()
+                    ?: epNumRegex.find(btn.text())?.value?.toIntOrNull()
+                    ?: (idx + 1)
+                val seasonNum = btn.attr("data-season").trim().toIntOrNull()?.takeIf { it > 0 } ?: 1
+                val labelText = btn.selectFirst(".mlbd-hdep-t")?.text()?.replace(Regex("\\s+"), " ")?.trim()
+                    ?: btn.text().replace(Regex("\\s+"), " ").trim()
+                val epName = labelText.ifBlank { "Episode $epNum" }
+                val epData = "$url#ep=$epNum"
+
+                if (seenEpKeys.add("$seasonNum:$epNum")) {
+                    episodes.add(
+                        newEpisode(epData) {
+                            name = epName
+                            season = seasonNum
+                            episode = epNum
+                            posterUrl = poster
+                        }
+                    )
                 }
-            )
-            epCounter++
+            }
+        } else if (epCards.isNotEmpty()) {
+            for (idx in epCards.indices) {
+                val card = epCards[idx]
+                val epNum = card.attr("data-episode-number").trim().toIntOrNull()
+                    ?: epNumRegex.find(card.selectFirst(".mlbd-episode-title")?.text() ?: "")?.value?.toIntOrNull()
+                    ?: (idx + 1)
+                val seasonNum = card.attr("data-season-number").trim().toIntOrNull()?.takeIf { it > 0 } ?: 1
+                val epName = card.selectFirst(".mlbd-episode-title")?.text()?.replace(Regex("\\s+"), " ")?.trim()
+                    ?: "Episode $epNum"
+                val epData = "$url#ep=$epNum"
+
+                if (seenEpKeys.add("$seasonNum:$epNum")) {
+                    episodes.add(
+                        newEpisode(epData) {
+                            name = epName
+                            season = seasonNum
+                            episode = epNum
+                            posterUrl = poster
+                        }
+                    )
+                }
+            }
         }
 
         if (episodes.isEmpty()) {
@@ -244,25 +277,52 @@ class MovieLinkBdProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data).document
+        val targetEp = Regex("#ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val pageUrl = data.substringBefore("#")
+        val doc = app.get(pageUrl).document
         var found = false
         val visitedUrls = HashSet<String>()
 
-        val hdFrame = doc.selectFirst("#mlbdHdFrame[src], #mlbdHdFrame[data-src]")
-        val rawFrameSrc = hdFrame?.attr("src")?.ifBlank { hdFrame.attr("data-src") }
-        val resolvedFrameSrc = fixUrlNull(rawFrameSrc)
-        if (!resolvedFrameSrc.isNullOrBlank() &&
-            !resolvedFrameSrc.contains("youtube-nocookie.com/embed/") &&
-            visitedUrls.add(resolvedFrameSrc)
-        ) {
-            if (handleEmbedOrDirect(resolvedFrameSrc, data, subtitleCallback, callback, "$name Player")) {
-                found = true
+        // Specific episode cards first if #ep=N is requested
+        if (targetEp != null) {
+            val matchingCards = doc.select("#mlbdEpisodeDownloadGrid .ep-card, .ep-card").filter { card ->
+                val num = card.attr("data-episode-number").trim().toIntOrNull()
+                    ?: epNumRegex.find(card.selectFirst(".mlbd-episode-title")?.text() ?: "")?.value?.toIntOrNull()
+                num == targetEp
+            }
+
+            for (card in matchingCards) {
+                val epLabel = card.selectFirst(".mlbd-episode-title")?.text()?.replace(Regex("\\s+"), " ")?.trim()
+                    ?: "Episode $targetEp"
+                for (dlEl in card.select("a[data-dl]")) {
+                    val qualityText = dlEl.selectFirst(".btn-text")?.text()?.replace(Regex("\\s+"), " ")?.trim()
+                        ?: dlEl.text().replace(Regex("\\s+"), " ").trim()
+                    val decoded = decodeMlbdLink(
+                        b64 = dlEl.attr("data-dl"),
+                        seedHex = dlEl.attr("data-ds"),
+                        roundsStr = dlEl.attr("data-dr")
+                    )
+                    val resolvedUrl = fixUrlNull(decoded) ?: continue
+                    if (visitedUrls.add(resolvedUrl)) {
+                        if (handleEmbedOrDirect(resolvedUrl, pageUrl, subtitleCallback, callback, "$epLabel - $qualityText")) {
+                            found = true
+                        }
+                    }
+                }
             }
         }
 
-        val dlElements = doc.select("a[data-dl]")
-        for (dlEl in dlElements) {
-            val label = dlEl.text().replace(Regex("\\s+"), " ").trim().ifBlank { "$name Link" }
+        // General decoded a[data-dl] links (for movies or fallback)
+        val generalDlElements = if (targetEp != null) {
+            doc.select(".movie-origin-details a[data-dl], .mlbd-origin-details a[data-dl]")
+                .filter { it.closest(".ep-card") == null }
+        } else {
+            doc.select("a[data-dl]")
+        }
+
+        for (dlEl in generalDlElements) {
+            val label = dlEl.selectFirst(".btn-text")?.text()?.replace(Regex("\\s+"), " ")?.trim()
+                ?: dlEl.text().replace(Regex("\\s+"), " ").trim().ifBlank { "$name Link" }
             val decoded = decodeMlbdLink(
                 b64 = dlEl.attr("data-dl"),
                 seedHex = dlEl.attr("data-ds"),
@@ -271,7 +331,22 @@ class MovieLinkBdProvider : MainAPI() {
             val resolvedUrl = fixUrlNull(decoded) ?: continue
             if (resolvedUrl == mainUrl || resolvedUrl == "$mainUrl/") continue
             if (visitedUrls.add(resolvedUrl)) {
-                if (handleEmbedOrDirect(resolvedUrl, data, subtitleCallback, callback, label)) {
+                if (handleEmbedOrDirect(resolvedUrl, pageUrl, subtitleCallback, callback, label)) {
+                    found = true
+                }
+            }
+        }
+
+        // Fallback to #mlbdHdFrame only if no decoded link yielded a stream
+        if (!found) {
+            val hdFrame = doc.selectFirst("#mlbdHdFrame[src], #mlbdHdFrame[data-src]")
+            val rawFrameSrc = hdFrame?.attr("src")?.ifBlank { hdFrame.attr("data-src") }
+            val resolvedFrameSrc = fixUrlNull(rawFrameSrc)
+            if (!resolvedFrameSrc.isNullOrBlank() &&
+                !resolvedFrameSrc.contains("youtube-nocookie.com/embed/") &&
+                visitedUrls.add(resolvedFrameSrc)
+            ) {
+                if (handleEmbedOrDirect(resolvedFrameSrc, pageUrl, subtitleCallback, callback, "$name Player")) {
                     found = true
                 }
             }
