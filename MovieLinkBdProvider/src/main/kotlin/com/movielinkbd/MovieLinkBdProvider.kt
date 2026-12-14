@@ -105,7 +105,7 @@ class MovieLinkBdProvider : MainAPI() {
         return results
     }
 
-    private fun parseEpisodes(doc: Document, fallbackPoster: String?): List<Episode> {
+    private suspend fun parseEpisodes(doc: Document, fallbackPoster: String?): List<Episode> {
         val episodes = mutableListOf<Episode>()
         val seasonBlocks = doc.select("#seasons .se-c")
 
@@ -294,8 +294,8 @@ class MovieLinkBdProvider : MainAPI() {
                     url = streamUrl,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    referer = data
-                    quality = Qualities.Unknown.value
+                    this.referer = data
+                    this.quality = Qualities.Unknown.value
                 }
             )
             found = true
