@@ -17,11 +17,11 @@ class MovieLinkBdProvider : MainAPI() {
     private val yearRegex = Regex("(19|20)\\d{2}")
     private val epNumRegex = Regex("(\\d+)")
     private val resRegex = Regex("(2160|1440|1080|720|480)p", RegexOption.IGNORE_CASE)
-    private val mediaUrlRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
-    private val fslWorkerRegex = Regex("""https?://[^\s"'<>\\]*(?:fsl-cdn|movielinkbdcdn1\.workers\.dev)[^\s"'<>\\]*""")
-    private val iframeUrlRegex = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val mediaUrlRegex = Regex("https?://[^\\s\"'<>\\\\]+\\.(?:m3u8|mp4|mkv)(?:\\?[^\\s\"'<>\\\\]*)?")
+    private val fslWorkerRegex = Regex("https?://[^\\s\"'<>\\\\]*(?:fsl-cdn|movielinkbdcdn1\\.workers\\.dev)[^\\s\"'<>\\\\]*")
+    private val iframeUrlRegex = Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
     private val adOrJunkUrlRegex = Regex(
-        """(?i)(mlbd-1dm-guide|/vid/mlbd-|how2download|how2unzip|doubleclick|googlesyndication|googletagmanager|monetag|popunder|adsterra|juicyads|trafficjunky|exoclick|analytics|beacon|/ads?/|/promo|/pre-roll)"""
+        "(?i)(mlbd-1dm-guide|/vid/mlbd-|how2download|how2unzip|doubleclick|googlesyndication|googletagmanager|monetag|popunder|adsterra|juicyads|trafficjunky|exoclick|analytics|beacon|/ads?/|/promo|/pre-roll)"
     )
 
     override val mainPage = mainPageOf(
@@ -98,7 +98,7 @@ class MovieLinkBdProvider : MainAPI() {
             typeBadge.contains("series") ||
             typeBadge.contains("drama") ||
             epBadge.contains("ep") ||
-            Regex("""\bS\d{1,2}\b""", RegexOption.IGNORE_CASE).containsMatchIn(title)
+            Regex("\\bS\\d{1,2}\\b", RegexOption.IGNORE_CASE).containsMatchIn(title)
 
         return when {
             isAnime -> newAnimeSearchResponse(title, href, TvType.Anime) {
@@ -141,34 +141,4 @@ class MovieLinkBdProvider : MainAPI() {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val url = "$mainUrl/search?q=$encoded"
         val doc = app.get(url).document
-        val elements = doc.select(".movie-cards-container > .movie-card, .movie-cards-container .movie-card, .mlbd-rail .movie-card, .movie-card")
-        val results = mutableListOf<SearchResponse>()
-        val seenUrls = HashSet<String>()
-
-        for (el in elements) {
-            val sr = el.toSearchResult() ?: continue
-            if (seenUrls.add(sr.url)) {
-                results.add(sr)
-            }
-        }
-        return results
-    }
-
-    override suspend fun load(url: String): LoadResponse? {
-        val doc = app.get(url).document
-
-        val h1Text = doc.selectFirst(".movie-info-view h1, .movie-info-view h2, h1, h2")?.text()?.trim()
-        val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
-        val title = (if (!h1Text.isNullOrBlank()) h1Text else ogTitle)
-            ?.replace(Regex("\\s+"), " ")
-            ?.trim()
-        if (title.isNullOrBlank()) return null
-
-        val poster = extractImageUrl(
-            doc.selectFirst(".movie-card-view .image-container-view img, .image-container-view img, .poster img, meta[property=og:image]")
-        )
-        val backdrop = extractImageUrl(
-            doc.selectFirst(".screenshot-img, .backdrop img, meta[property=og:image]")
-        ) ?: poster
-
-        val plot = doc.selectFirst(".story-text, .storyline-box p, .movie
+        val elements = doc.select(".movie-cards-container > .movie-card, .movie
