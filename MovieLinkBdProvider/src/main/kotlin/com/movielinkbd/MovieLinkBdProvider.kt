@@ -18,6 +18,9 @@ class MovieLinkBdProvider : MainAPI() {
     private val epNumRegex = Regex("(\\d+)")
     private val mediaUrlRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
     private val iframeUrlRegex = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val adOrJunkUrlRegex = Regex(
+        """(?i)(doubleclick|googlesyndication|googletagmanager|monetag|popunder|adsterra|juicyads|trafficjunky|exoclick|analytics|beacon|/ads?/|/promo|/pre-roll)"""
+    )
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Recently Updated",
@@ -30,6 +33,10 @@ class MovieLinkBdProvider : MainAPI() {
         "$mainUrl/drama" to "K/J/C Drama",
         "$mainUrl/anime" to "Anime"
     )
+
+    private fun isLikelyAdOrJunk(url: String): Boolean {
+        return adOrJunkUrlRegex.containsMatchIn(url)
+    }
 
     private fun extractImageUrl(el: Element?): String? {
         if (el == null) return null
@@ -283,7 +290,6 @@ class MovieLinkBdProvider : MainAPI() {
         var found = false
         val visitedUrls = HashSet<String>()
 
-        // Specific episode cards first if #ep=N is requested
         if (targetEp != null) {
             val matchingCards = doc.select("#mlbdEpisodeDownloadGrid .ep-card, .ep-card").filter { card ->
                 val num = card.attr("data-episode-number").trim().toIntOrNull()
@@ -312,7 +318,6 @@ class MovieLinkBdProvider : MainAPI() {
             }
         }
 
-        // General decoded a[data-dl] links (for movies or fallback)
         val generalDlElements = if (targetEp != null) {
             doc.select(".movie-origin-details a[data-dl], .mlbd-origin-details a[data-dl]")
                 .filter { it.closest(".ep-card") == null }
@@ -337,7 +342,6 @@ class MovieLinkBdProvider : MainAPI() {
             }
         }
 
-        // Fallback to #mlbdHdFrame only if no decoded link yielded a stream
         if (!found) {
             val hdFrame = doc.selectFirst("#mlbdHdFrame[src], #mlbdHdFrame[data-src]")
             val rawFrameSrc = hdFrame?.attr("src")?.ifBlank { hdFrame.attr("data-src") }
@@ -363,7 +367,12 @@ class MovieLinkBdProvider : MainAPI() {
         customName: String = name
     ): Boolean {
         val cleanUrl = url.trim()
-        if (cleanUrl.contains(".m3u8", ignoreCase = true) || cleanUrl.contains(".mp4", ignoreCase = true)) {
+        if (cleanUrl.isBlank() || isLikelyAdOrJunk(cleanUrl)) return false
+
+        if (cleanUrl.contains(".m3u8", ignoreCase = true) ||
+            cleanUrl.contains(".mp4", ignoreCase = true) ||
+            cleanUrl.contains(".mkv", ignoreCase = true)
+        ) {
             val isM3u8 = cleanUrl.contains(".m3u8", ignoreCase = true)
             callback.invoke(
                 newExtractorLink(
@@ -380,37 +389,90 @@ class MovieLinkBdProvider : MainAPI() {
             return true
         }
 
-        if (cleanUrl.startsWith(mainUrl)) {
-            return try {
-                val subHtml = app.get(cleanUrl, referer = referer).text
-                var subFound = false
-
-                for (match in mediaUrlRegex.findAll(subHtml)) {
-                    val mediaUrl = match.value
-                    val isM3u8 = mediaUrl.contains(".m3u8", ignoreCase = true)
-                    callback.invoke(
-                        newExtractorLink(
-                            source = name,
-                            name = "$customName Stream",
-                            url = mediaUrl,
-                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                        )
+        return try {
+            val response = app.get(cleanUrl, referer = referer)
+            val finalUrl = response.url
+            if (!finalUrl.isNullOrBlank() &&
+                finalUrl != cleanUrl &&
+                !isLikelyAdOrJunk(finalUrl) &&
+                (finalUrl.contains(".m3u8", ignoreCase = true) ||
+                    finalUrl.contains(".mp4", ignoreCase = true) ||
+                    finalUrl.contains(".mkv", ignoreCase = true))
+            ) {
+                val isM3u8 = finalUrl.contains(".m3u8", ignoreCase = true)
+                callback.invoke(
+                    newExtractorLink(
+                        source = name,
+                        name = customName,
+                        url = finalUrl,
+                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                     )
-                    subFound = true
-                }
+                )
+                return true
+            }
 
-                for (match in iframeUrlRegex.findAll(subHtml)) {
-                    val innerSrc = fixUrlNull(match.groupValues.getOrNull(1)) ?: continue
-                    if (innerSrc != cleanUrl && loadExtractor(innerSrc, cleanUrl, subtitleCallback, callback)) {
+            val subHtml = response.text
+            val subDoc = response.document
+            var subFound = false
+
+            for (match in mediaUrlRegex.findAll(subHtml)) {
+                val mediaUrl = match.value
+                if (isLikelyAdOrJunk(mediaUrl)) continue
+                val isM3u8 = mediaUrl.contains(".m3u8", ignoreCase = true)
+                callback.invoke(
+                    newExtractorLink(
+                        source = name,
+                        name = "$customName Stream",
+                        url = mediaUrl,
+                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    )
+                )
+                subFound = true
+            }
+
+            for (dlAnchor in subDoc.select("a[href]")) {
+                val href = fixUrlNull(dlAnchor.attr("href")) ?: continue
+                if (href == cleanUrl || isLikelyAdOrJunk(href)) continue
+                val textLower = dlAnchor.text().lowercase()
+                val hrefLower = href.lowercase()
+                if (hrefLower.endsWith(".mp4") ||
+                    hrefLower.endsWith(".m3u8") ||
+                    hrefLower.endsWith(".mkv") ||
+                    hrefLower.contains("download") ||
+                    hrefLower.contains("stream") ||
+                    textLower.contains("download") ||
+                    textLower.contains("watch") ||
+                    textLower.contains("stream")
+                ) {
+                    if (hrefLower.endsWith(".mp4") || hrefLower.endsWith(".m3u8") || hrefLower.endsWith(".mkv")) {
+                        val isM3u8 = hrefLower.endsWith(".m3u8")
+                        callback.invoke(
+                            newExtractorLink(
+                                source = name,
+                                name = dlAnchor.text().trim().ifBlank { "$customName File" },
+                                url = href,
+                                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                            )
+                        )
+                        subFound = true
+                    } else if (!href.startsWith(mainUrl) && loadExtractor(href, cleanUrl, subtitleCallback, callback)) {
                         subFound = true
                     }
                 }
-                subFound
-            } catch (_: Exception) {
-                false
             }
-        }
 
-        return false
+            for (match in iframeUrlRegex.findAll(subHtml)) {
+                val innerSrc = fixUrlNull(match.groupValues.getOrNull(1)) ?: continue
+                if (innerSrc != cleanUrl && !isLikelyAdOrJunk(innerSrc)) {
+                    if (loadExtractor(innerSrc, cleanUrl, subtitleCallback, callback)) {
+                        subFound = true
+                    }
+                }
+            }
+
+            subFound
+        } catch (_: Exception) {
+            false
+        }
     }
 }
