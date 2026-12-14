@@ -258,7 +258,7 @@ class MovieLinkBdProvider : MainAPI() {
             if (handleEmbedOrDirect(resolvedFrameSrc, data, subtitleCallback, callback, "$name Player")) {
                 found = true
             }
-        }[cite: 2]
+        }
 
         val dlElements = doc.select("a[data-dl]")
         for (dlEl in dlElements) {
@@ -275,7 +275,7 @@ class MovieLinkBdProvider : MainAPI() {
                     found = true
                 }
             }
-        }[cite: 2]
+        }
 
         return found
     }
