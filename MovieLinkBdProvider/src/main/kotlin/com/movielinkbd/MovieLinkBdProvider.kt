@@ -442,7 +442,7 @@ class MovieLinkBdProvider : MainAPI() {
             var subFound = false
             val emittedUrls = HashSet<String>()
 
-            fun emitLink(rawUrl: String?, linkName: String, linkReferer: String) {
+            suspend fun emitLink(rawUrl: String?, linkName: String, linkReferer: String) {
                 val fixed = fixUrlNull(rawUrl)?.replace("&amp;", "&")?.trim() ?: return
                 if (fixed.isBlank() || isLikelyAdOrJunk(fixed) || !emittedUrls.add(fixed)) return
                 val isM3u8 = fixed.contains(".m3u8", ignoreCase = true)
