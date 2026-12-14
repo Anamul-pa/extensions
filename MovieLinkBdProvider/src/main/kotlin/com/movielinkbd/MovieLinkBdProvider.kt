@@ -248,25 +248,18 @@ class MovieLinkBdProvider : MainAPI() {
         var found = false
         val visitedUrls = HashSet<String>()
 
-        // 1. Watch player iframe (#mlbdHdFrame or other iframes)
-        val iframes = doc.select("#mlbdHdFrame[src], iframe[src], iframe[data-src]")
-        for (iframe in iframes) {
-            val rawSrc = iframe.attr("src").ifBlank { iframe.attr("data-src") }
-            val resolvedSrc = fixUrlNull(rawSrc) ?: continue
-            if (resolvedSrc.contains("youtube-nocookie.com/embed/") ||
-                resolvedSrc.contains("googletagmanager") ||
-                resolvedSrc.contains("facebook.com")
-            ) {
-                continue
+        val hdFrame = doc.selectFirst("#mlbdHdFrame[src], #mlbdHdFrame[data-src]")
+        val rawFrameSrc = hdFrame?.attr("src")?.ifBlank { hdFrame.attr("data-src") }
+        val resolvedFrameSrc = fixUrlNull(rawFrameSrc)
+        if (!resolvedFrameSrc.isNullOrBlank() &&
+            !resolvedFrameSrc.contains("youtube-nocookie.com/embed/") &&
+            visitedUrls.add(resolvedFrameSrc)
+        ) {
+            if (handleEmbedOrDirect(resolvedFrameSrc, data, subtitleCallback, callback, "$name Player")) {
+                found = true
             }
-            if (visitedUrls.add(resolvedSrc)) {
-                if (handleEmbedOrDirect(resolvedSrc, data, subtitleCallback, callback)) {
-                    found = true
-                }
-            }
-        }
+        }[cite: 2]
 
-        // 2. Decoded a[data-dl] download/stream links
         val dlElements = doc.select("a[data-dl]")
         for (dlEl in dlElements) {
             val label = dlEl.text().replace(Regex("\\s+"), " ").trim().ifBlank { "$name Link" }
@@ -276,28 +269,13 @@ class MovieLinkBdProvider : MainAPI() {
                 roundsStr = dlEl.attr("data-dr")
             )
             val resolvedUrl = fixUrlNull(decoded) ?: continue
+            if (resolvedUrl == mainUrl || resolvedUrl == "$mainUrl/") continue
             if (visitedUrls.add(resolvedUrl)) {
                 if (handleEmbedOrDirect(resolvedUrl, data, subtitleCallback, callback, label)) {
                     found = true
                 }
             }
-        }
-
-        // 3. Direct stream links inside page HTML
-        val directUrls = mediaUrlRegex.findAll(doc.html()).map { it.value }.distinct().toList()
-        for (streamUrl in directUrls) {
-            if (!visitedUrls.add(streamUrl)) continue
-            val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name Direct",
-                    url = streamUrl,
-                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                )
-            )
-            found = true
-        }
+        }[cite: 2]
 
         return found
     }
@@ -327,7 +305,6 @@ class MovieLinkBdProvider : MainAPI() {
             return true
         }
 
-        // If /p/... or intermediate page returns HTML containing direct media or another iframe
         if (cleanUrl.startsWith(mainUrl)) {
             return try {
                 val subHtml = app.get(cleanUrl, referer = referer).text
