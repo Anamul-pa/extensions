@@ -74,5 +74,24 @@
     "description": "TMDB Embed API Movies and TV Series Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/TMDBEmbedProvider.cs3",
     "name": "TMDB Embed"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "bn",
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries"
+    ],
+    "version": 1,
+    "internalName": "MovieLinkBdProvider",
+    "description": "MovieLinkBD Movies and TV Series Provider",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MovieLinkBdProvider.cs3",
+    "name": "MovieLinkBdProvider"
   }
 ]
