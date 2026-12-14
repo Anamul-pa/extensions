@@ -23,7 +23,7 @@ maven("https://jitpack.io")
 
 dependencies {
 
-classpath("com.android.tools.build:gradle:8.7.3")
+classpath("com.android.tools.build:gradle:8.13.2")
 
 // Cloudstream gradle plugin which makes everything work and builds plugins
 
