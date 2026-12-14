@@ -3,7 +3,6 @@ package com.movielinkbd
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
-import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
@@ -105,57 +104,6 @@ class MovieLinkBdProvider : MainAPI() {
         return results
     }
 
-    private suspend fun parseEpisodes(doc: Document, fallbackPoster: String?): List<Episode> {
-        val episodes = mutableListOf<Episode>()
-        val seasonBlocks = doc.select("#seasons .se-c")
-
-        if (seasonBlocks.isNotEmpty()) {
-            for (sIdx in seasonBlocks.indices) {
-                val block = seasonBlocks[sIdx]
-                val seasonNum = block.selectFirst(".se-q .se-t")?.text()?.trim()?.toIntOrNull() ?: (sIdx + 1)
-                val epItems = block.select(".episodios li")
-
-                for (eIdx in epItems.indices) {
-                    val li = epItems[eIdx]
-                    val epAnchor = li.selectFirst(".episodiotitle a, a[href]") ?: continue
-                    val epUrl = fixUrlNull(epAnchor.attr("href")) ?: continue
-                    val numerando = li.selectFirst(".numerando")?.text()?.trim() ?: ""
-                    val epNum = epNumRegex.find(numerando)?.value?.toIntOrNull() ?: (eIdx + 1)
-                    val epTitle = epAnchor.text().trim().ifBlank { "Episode $epNum" }
-                    val epThumb = extractImageUrl(li.selectFirst(".imagen img, img")) ?: fallbackPoster
-
-                    episodes.add(
-                        newEpisode(epUrl) {
-                            name = epTitle
-                            season = seasonNum
-                            episode = epNum
-                            posterUrl = epThumb
-                        }
-                    )
-                }
-            }
-            return episodes
-        }
-
-        val fallbackItems = doc.select("#seasons .se-c .episodios li, .episodios li, .seasons-list .episode-item")
-        for (idx in fallbackItems.indices) {
-            val el = fallbackItems[idx]
-            val epAnchor = el.selectFirst("a[href]") ?: continue
-            val epUrl = fixUrlNull(epAnchor.attr("href")) ?: continue
-            val epTitle = epAnchor.text().trim().ifBlank { "Episode ${idx + 1}" }
-
-            episodes.add(
-                newEpisode(epUrl) {
-                    name = epTitle
-                    season = 1
-                    episode = idx + 1
-                    posterUrl = fallbackPoster
-                }
-            )
-        }
-        return episodes
-    }
-
     override suspend fun load(url: String): LoadResponse? {
         val doc = app.get(url).document
 
@@ -186,9 +134,8 @@ class MovieLinkBdProvider : MainAPI() {
         val hasEpisodeNodes = doc.selectFirst("#seasons .se-c .episodios li, .episodios li, .seasons-list .episode-item") != null
         val isTv = url.contains("/tvshows/") || url.contains("/series/") || hasEpisodeNodes
 
-        if (isTv) {
-            val episodes = parseEpisodes(doc, poster)
-            return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+        if (!isTv) {
+            return newMovieLoadResponse(title, url, TvType.Movie, url) {
                 posterUrl = poster
                 backgroundPosterUrl = backdrop
                 this.plot = plot
@@ -197,7 +144,52 @@ class MovieLinkBdProvider : MainAPI() {
             }
         }
 
-        return newMovieLoadResponse(title, url, TvType.Movie, url) {
+        val episodes = mutableListOf<Episode>()
+        val seasonBlocks = doc.select("#seasons .se-c")
+        if (seasonBlocks.isNotEmpty()) {
+            for (sIdx in seasonBlocks.indices) {
+                val block = seasonBlocks[sIdx]
+                val seasonNum = block.selectFirst(".se-q .se-t")?.text()?.trim()?.toIntOrNull() ?: (sIdx + 1)
+                val epItems = block.select(".episodios li")
+                for (eIdx in epItems.indices) {
+                    val li = epItems[eIdx]
+                    val epAnchor = li.selectFirst(".episodiotitle a, a[href]") ?: continue
+                    val epUrl = fixUrlNull(epAnchor.attr("href")) ?: continue
+                    val numerando = li.selectFirst(".numerando")?.text()?.trim() ?: ""
+                    val epNum = epNumRegex.find(numerando)?.value?.toIntOrNull() ?: (eIdx + 1)
+                    val epTitle = epAnchor.text().trim().ifBlank { "Episode $epNum" }
+                    val epThumb = extractImageUrl(li.selectFirst(".imagen img, img")) ?: poster
+
+                    episodes.add(
+                        newEpisode(epUrl) {
+                            name = epTitle
+                            season = seasonNum
+                            episode = epNum
+                            posterUrl = epThumb
+                        }
+                    )
+                }
+            }
+        } else {
+            val fallbackItems = doc.select("#seasons .se-c .episodios li, .episodios li, .seasons-list .episode-item")
+            for (idx in fallbackItems.indices) {
+                val el = fallbackItems[idx]
+                val epAnchor = el.selectFirst("a[href]") ?: continue
+                val epUrl = fixUrlNull(epAnchor.attr("href")) ?: continue
+                val epTitle = epAnchor.text().trim().ifBlank { "Episode ${idx + 1}" }
+
+                episodes.add(
+                    newEpisode(epUrl) {
+                        name = epTitle
+                        season = 1
+                        episode = idx + 1
+                        posterUrl = poster
+                    }
+                )
+            }
+        }
+
+        return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
             posterUrl = poster
             backgroundPosterUrl = backdrop
             this.plot = plot
