@@ -1,6 +1,5 @@
 package com.movielinkbd
 
-import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.jsoup.nodes.Element
@@ -12,18 +11,22 @@ class MovieLinkBdProvider : MainAPI() {
     override val hasMainPage = true
     override var lang = "bn"
     override val hasQuickSearch = false
-    override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
+    override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime)
 
     private val yearRegex = Regex("(19|20)\\d{2}")
-    private val epNumRegex = Regex("(\\d+)$")
+    private val epNumRegex = Regex("Ep(?:isode)?\\s*0*(\\d+)", RegexOption.IGNORE_CASE)
     private val mediaUrlRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
 
     override val mainPage = mainPageOf(
-        "$mainUrl/movies/" to "Latest Movies",
-        "$mainUrl/tvshows/" to "TV Series",
-        "$mainUrl/genre/bangla/" to "Bangla Movies",
-        "$mainUrl/genre/hindi-dubbed/" to "Hindi Dubbed",
-        "$mainUrl/genre/dual-audio/" to "Dual Audio"
+        "$mainUrl/" to "Recently Updated",
+        "$mainUrl/type/movies" to "Movies",
+        "$mainUrl/type/series" to "Web Series",
+        "$mainUrl/language/bangla" to "Bangla",
+        "$mainUrl/language/bangla-dubbed" to "Bangla Dubbed",
+        "$mainUrl/language/hindi-dubbed" to "Hindi Dubbed",
+        "$mainUrl/language/dual-audio" to "Dual Audio",
+        "$mainUrl/drama" to "K/J/C Drama",
+        "$mainUrl/anime" to "Anime"
     )
 
     private fun extractImageUrl(el: Element?): String? {
@@ -34,45 +37,55 @@ class MovieLinkBdProvider : MainAPI() {
         val raw = el.attr("data-src")
             .ifBlank { el.attr("data-lazy-src") }
             .ifBlank { el.attr("src") }
+        if (raw.startsWith("data:image")) return null
         return fixUrlNull(raw)
     }
 
     private fun Element.toSearchResult(): SearchResponse? {
-        val anchor = selectFirst("a[href]") ?: return null
-        val href = fixUrlNull(anchor.attr("href")) ?: return null
+        val titleAnchor = selectFirst(".content a.title[href], a.title[href]")
+        val imgAnchor = selectFirst(".image-container a[href], a[href]")
+        val href = fixUrlNull(titleAnchor?.attr("href") ?: imgAnchor?.attr("href")) ?: return null
         if (href == mainUrl || href == "$mainUrl/") return null
 
-        val headingText = selectFirst(".data h3, .title, h3, h2, .entry-title")?.text()?.trim()
-        val altTitle = anchor.attr("title").trim().ifBlank { selectFirst("img")?.attr("alt")?.trim() ?: "" }
-        val title = if (!headingText.isNullOrBlank()) headingText else altTitle
+        val rawTitle = titleAnchor?.text()?.trim()
+            ?: selectFirst(".content .title, .title")?.text()?.trim()
+            ?: imgAnchor?.attr("title")?.trim()
+            ?: selectFirst("img")?.attr("alt")?.trim()
+            ?: ""
+        val title = rawTitle.replace(Regex("\\s+"), " ").trim()
         if (title.isBlank()) return null
 
-        val posterUrl = extractImageUrl(selectFirst("img"))
-        val badgeText = selectFirst(".tvshows, .badge-tv")?.text() ?: ""
-        val isTv = href.contains("/tvshows/") ||
-            href.contains("/series/") ||
-            badgeText.contains("TV", ignoreCase = true)
+        val posterUrl = extractImageUrl(selectFirst("img.b-lazy, img"))
+        val typeBadge = selectFirst(".type, .badge")?.text()?.lowercase() ?: ""
+        val isAnime = href.contains("/anime/") || typeBadge.contains("anime")
+        val isTv = href.contains("/series/") ||
+            href.contains("/drama/") ||
+            typeBadge.contains("series") ||
+            typeBadge.contains("drama")
 
-        return if (isTv) {
-            newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+        return when {
+            isAnime -> newAnimeSearchResponse(title, href, TvType.Anime) {
                 this.posterUrl = posterUrl
             }
-        } else {
-            newMovieSearchResponse(title, href, TvType.Movie) {
+            isTv -> newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
+                this.posterUrl = posterUrl
+            }
+            else -> newMovieSearchResponse(title, href, TvType.Movie) {
                 this.posterUrl = posterUrl
             }
         }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val base = request.data.trimEnd('/')
         val url = if (page <= 1) {
-            request.data
+            if (request.data == "$mainUrl/") "$mainUrl/" else base
         } else {
-            "${request.data.trimEnd('/')}/page/$page/"
+            if (request.data == "$mainUrl/") "$mainUrl/page/$page" else "$base/page/$page"
         }
 
         val doc = app.get(url).document
-        val elements = doc.select("article.item, .items .item, .movies-list .ml-item, article.post")
+        val elements = doc.select(".movie-cards-container > .movie-card, .movie-cards-container .movie-card, .mlbd-rail .movie-card")
         val items = mutableListOf<SearchResponse>()
         val seenUrls = HashSet<String>()
 
@@ -83,15 +96,15 @@ class MovieLinkBdProvider : MainAPI() {
             }
         }
 
-        val hasNext = doc.selectFirst(".pagination .next, a.nextpostslink, .nav-previous a") != null || items.size >= 12
+        val hasNext = doc.selectFirst("a[aria-label='Next page'], .mlbd-pagination a[href*='/page/']") != null || items.size >= 12
         return newHomePageResponse(request.name, items, hasNext)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val url = "$mainUrl/?s=$encoded"
+        val url = "$mainUrl/search?q=$encoded"
         val doc = app.get(url).document
-        val elements = doc.select(".result-item article, article.item, .items .item, article.post")
+        val elements = doc.select(".movie-cards-container > .movie-card, .movie-cards-container .movie-card, .mlbd-rail .movie-card, .movie-card")
         val results = mutableListOf<SearchResponse>()
         val seenUrls = HashSet<String>()
 
@@ -107,34 +120,39 @@ class MovieLinkBdProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         val doc = app.get(url).document
 
-        val rawTitle = doc.selectFirst(".sheader .data h1, h1.entry-title, .info h1, h1")?.text()?.trim()
+        val h1Text = doc.selectFirst(".movie-info-view h1, .movie-info-view h2, h1, h2")?.text()?.trim()
         val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
-        val title = if (!rawTitle.isNullOrBlank()) rawTitle else ogTitle
+        val title = (if (!h1Text.isNullOrBlank()) h1Text else ogTitle)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
         if (title.isNullOrBlank()) return null
 
-        val poster = extractImageUrl(doc.selectFirst(".sheader .poster img, .poster img, meta[property=og:image]"))
-        val backdrop = extractImageUrl(doc.selectFirst(".g-item a[href], .backdrop img, meta[property=og:image]"))
+        val poster = extractImageUrl(
+            doc.selectFirst(".movie-card-view .image-container-view img, .image-container-view img, .poster img, meta[property=og:image]")
+        )
+        val backdrop = extractImageUrl(
+            doc.selectFirst(".screenshot-img, .backdrop img, meta[property=og:image]")
+        ) ?: poster
 
-        val plotEl = doc.selectFirst(".wp-content p, #info .wp-content, .entry-content p, meta[name=description]")
-        val plot = if (plotEl?.tagName() == "meta") {
-            plotEl.attr("content").trim().ifBlank { null }
-        } else {
-            plotEl?.text()?.trim()?.ifBlank { null }
-        }
+        val plot = doc.selectFirst(".story-text, .storyline-box p, .movie-extra-info, meta[name=description]")?.let { el ->
+            if (el.tagName() == "meta") el.attr("content") else el.text()
+        }?.replace(Regex("\\s+"), " ")?.trim()?.ifBlank { null }
 
-        val dateText = doc.selectFirst(".sheader .extra .date, .year, .release")?.text() ?: ""
-        val year = yearRegex.find(dateText)?.value?.toIntOrNull()
+        val year = yearRegex.find(title)?.value?.toIntOrNull()
 
         val tags = mutableListOf<String>()
-        for (tagEl in doc.select(".sgeneros a, .genres a, a[rel=tag]")) {
-            val t = tagEl.text().trim()
-            if (t.isNotBlank()) tags.add(t)
+        for (tagEl in doc.select(".movie-extra-info a, .badge, .language")) {
+            val t = tagEl.text().replace(Regex("\\s+"), " ").trim()
+            if (t.isNotBlank() && t.length <= 32 && !tags.contains(t)) {
+                tags.add(t)
+            }
         }
 
-        val hasEpisodeNodes = doc.selectFirst("#seasons .se-c .episodios li, .episodios li, .seasons-list .episode-item") != null
-        val isTv = url.contains("/tvshows/") || url.contains("/series/") || hasEpisodeNodes
+        val episodeAnchors = doc.select("a[href*='/episode/'], a[href*='/ep/'], a[href*='/watch/'], .episode-list a[href], .episodes a[href]")
+        val isAnime = url.contains("/anime/")
+        val isTv = url.contains("/series/") || url.contains("/drama/") || episodeAnchors.isNotEmpty()
 
-        if (!isTv) {
+        if (!isTv && !isAnime) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
                 posterUrl = poster
                 backgroundPosterUrl = backdrop
@@ -145,63 +163,56 @@ class MovieLinkBdProvider : MainAPI() {
         }
 
         val episodes = mutableListOf<Episode>()
-        val seasonBlocks = doc.select("#seasons .se-c")
-        if (seasonBlocks.isNotEmpty()) {
-            for (sIdx in seasonBlocks.indices) {
-                val block = seasonBlocks[sIdx]
-                val seasonNum = block.selectFirst(".se-q .se-t")?.text()?.trim()?.toIntOrNull() ?: (sIdx + 1)
-                val epItems = block.select(".episodios li")
-                for (eIdx in epItems.indices) {
-                    val li = epItems[eIdx]
-                    val epAnchor = li.selectFirst(".episodiotitle a, a[href]") ?: continue
-                    val epUrl = fixUrlNull(epAnchor.attr("href")) ?: continue
-                    val numerando = li.selectFirst(".numerando")?.text()?.trim() ?: ""
-                    val epNum = epNumRegex.find(numerando)?.value?.toIntOrNull() ?: (eIdx + 1)
-                    val epTitle = epAnchor.text().trim().ifBlank { "Episode $epNum" }
-                    val epThumb = extractImageUrl(li.selectFirst(".imagen img, img")) ?: poster
+        val seenEpUrls = HashSet<String>()
+        var epCounter = 1
+        for (epEl in episodeAnchors) {
+            val epUrl = fixUrlNull(epEl.attr("href")) ?: continue
+            if (epUrl == url || !seenEpUrls.add(epUrl)) continue
+            val rawEpTitle = epEl.text().replace(Regex("\\s+"), " ").trim()
+            val epNum = epNumRegex.find(rawEpTitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: epCounter
+            val epName = rawEpTitle.ifBlank { "Episode $epNum" }
 
-                    episodes.add(
-                        newEpisode(epUrl) {
-                            name = epTitle
-                            season = seasonNum
-                            episode = epNum
-                            posterUrl = epThumb
-                        }
-                    )
+            episodes.add(
+                newEpisode(epUrl) {
+                    name = epName
+                    season = 1
+                    episode = epNum
+                    posterUrl = poster
                 }
+            )
+            epCounter++
+        }
+
+        if (episodes.isEmpty()) {
+            episodes.add(
+                newEpisode(url) {
+                    name = title
+                    season = 1
+                    episode = 1
+                    posterUrl = poster
+                }
+            )
+        }
+
+        return if (isAnime) {
+            newAnimeLoadResponse(title, url, TvType.Anime) {
+                posterUrl = poster
+                backgroundPosterUrl = backdrop
+                this.plot = plot
+                this.year = year
+                this.tags = tags
+                addEpisodes(DubStatus.None, episodes)
             }
         } else {
-            val fallbackItems = doc.select("#seasons .se-c .episodios li, .episodios li, .seasons-list .episode-item")
-            for (idx in fallbackItems.indices) {
-                val el = fallbackItems[idx]
-                val epAnchor = el.selectFirst("a[href]") ?: continue
-                val epUrl = fixUrlNull(epAnchor.attr("href")) ?: continue
-                val epTitle = epAnchor.text().trim().ifBlank { "Episode ${idx + 1}" }
-
-                episodes.add(
-                    newEpisode(epUrl) {
-                        name = epTitle
-                        season = 1
-                        episode = idx + 1
-                        posterUrl = poster
-                    }
-                )
+            newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+                posterUrl = poster
+                backgroundPosterUrl = backdrop
+                this.plot = plot
+                this.year = year
+                this.tags = tags
             }
         }
-
-        return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
-            posterUrl = poster
-            backgroundPosterUrl = backdrop
-            this.plot = plot
-            this.year = year
-            this.tags = tags
-        }
     }
-
-    data class DooPlayerResponse(
-        @JsonProperty("embed_url") val embedUrl: String? = null,
-        @JsonProperty("type") val type: String? = null
-    )
 
     override suspend fun loadLinks(
         data: String,
@@ -212,39 +223,13 @@ class MovieLinkBdProvider : MainAPI() {
         val doc = app.get(data).document
         var found = false
 
-        val iframes = doc.select("iframe[src], .pframe iframe[src], #playex iframe[src], .video-container iframe[src]")
+        val iframes = doc.select("iframe[src], iframe[data-src]")
         for (iframe in iframes) {
-            val src = fixUrlNull(iframe.attr("src")) ?: continue
+            val rawSrc = iframe.attr("src").ifBlank { iframe.attr("data-src") }
+            val src = fixUrlNull(rawSrc) ?: continue
             if (!src.contains("googletagmanager") && !src.contains("facebook.com")) {
                 if (handleEmbedOrDirect(src, data, subtitleCallback, callback)) {
                     found = true
-                }
-            }
-        }
-
-        val playerOptions = doc.select("#playeroptionsul li[data-post], .dooplay_player_option[data-post]")
-        for (opt in playerOptions) {
-            val postId = opt.attr("data-post")
-            val nume = opt.attr("data-nume")
-            val type = opt.attr("data-type").ifBlank { "movie" }
-            if (postId.isNotBlank() && nume.isNotBlank() && nume != "trailer") {
-                val res = app.post(
-                    "$mainUrl/wp-admin/admin-ajax.php",
-                    data = mapOf(
-                        "action" to "doo_player_ajax",
-                        "post" to postId,
-                        "nume" to nume,
-                        "type" to type
-                    ),
-                    referer = data,
-                    headers = mapOf("X-Requested-With" to "XMLHttpRequest")
-                ).parsedSafe<DooPlayerResponse>()
-
-                val embedUrl = fixUrlNull(res?.embedUrl)
-                if (!embedUrl.isNullOrBlank()) {
-                    if (handleEmbedOrDirect(embedUrl, data, subtitleCallback, callback)) {
-                        found = true
-                    }
                 }
             }
         }
@@ -264,11 +249,12 @@ class MovieLinkBdProvider : MainAPI() {
             found = true
         }
 
-        val downloadLinks = doc.select("#download a[href], .links_table a[href], .download-links a[href], a.button[href]")
-        for (linkEl in downloadLinks) {
-            val dlUrl = fixUrlNull(linkEl.attr("href")) ?: continue
-            if (dlUrl.startsWith("http") && !dlUrl.startsWith(mainUrl)) {
-                if (handleEmbedOrDirect(dlUrl, data, subtitleCallback, callback)) {
+        val actionLinks = doc.select("a[href*='/download'], a[href*='/watch'], a[href*='/stream'], a[href*='/play'], a[href*='/go2link'], a[href*='/open'], a[href*='/file']")
+        for (linkEl in actionLinks) {
+            val href = fixUrlNull(linkEl.attr("href")) ?: continue
+            if (href == data) continue
+            if (!href.startsWith(mainUrl)) {
+                if (handleEmbedOrDirect(href, data, subtitleCallback, callback)) {
                     found = true
                 }
             }
@@ -278,24 +264,3 @@ class MovieLinkBdProvider : MainAPI() {
     }
 
     private suspend fun handleEmbedOrDirect(
-        url: String,
-        referer: String,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
-        val cleanUrl = url.trim()
-        if (cleanUrl.contains(".m3u8", ignoreCase = true) || cleanUrl.contains(".mp4", ignoreCase = true)) {
-            val isM3u8 = cleanUrl.contains(".m3u8", ignoreCase = true)
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = name,
-                    url = cleanUrl,
-                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                )
-            )
-            return true
-        }
-        return loadExtractor(cleanUrl, referer, subtitleCallback, callback)
-    }
-}
