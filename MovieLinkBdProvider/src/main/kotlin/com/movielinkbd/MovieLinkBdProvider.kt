@@ -115,4 +115,60 @@ class MovieLinkBdProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val base = request.data.trimEnd('/')
-        val url = if (page <= 1
+        val url = if (page <= 1) {
+            if (request.data == "$mainUrl/") "$mainUrl/" else base
+        } else {
+            if (request.data == "$mainUrl/") "$mainUrl/page/$page" else "$base/page/$page"
+        }
+
+        val doc = app.get(url).document
+        val elements = doc.select(".movie-cards-container > .movie-card, .movie-cards-container .movie-card, .mlbd-rail .movie-card")
+        val items = mutableListOf<SearchResponse>()
+        val seenUrls = HashSet<String>()
+
+        for (el in elements) {
+            val sr = el.toSearchResult() ?: continue
+            if (seenUrls.add(sr.url)) {
+                items.add(sr)
+            }
+        }
+
+        val hasNext = doc.selectFirst("a[aria-label='Next page'], .mlbd-pagination a[href*='/page/']") != null || items.size >= 12
+        return newHomePageResponse(request.name, items, hasNext)
+    }
+
+    override suspend fun search(query: String): List<SearchResponse> {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "$mainUrl/search?q=$encoded"
+        val doc = app.get(url).document
+        val elements = doc.select(".movie-cards-container > .movie-card, .movie-cards-container .movie-card, .mlbd-rail .movie-card, .movie-card")
+        val results = mutableListOf<SearchResponse>()
+        val seenUrls = HashSet<String>()
+
+        for (el in elements) {
+            val sr = el.toSearchResult() ?: continue
+            if (seenUrls.add(sr.url)) {
+                results.add(sr)
+            }
+        }
+        return results
+    }
+
+    override suspend fun load(url: String): LoadResponse? {
+        val doc = app.get(url).document
+
+        val h1Text = doc.selectFirst(".movie-info-view h1, .movie-info-view h2, h1, h2")?.text()?.trim()
+        val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+        val title = (if (!h1Text.isNullOrBlank()) h1Text else ogTitle)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+        if (title.isNullOrBlank()) return null
+
+        val poster = extractImageUrl(
+            doc.selectFirst(".movie-card-view .image-container-view img, .image-container-view img, .poster img, meta[property=og:image]")
+        )
+        val backdrop = extractImageUrl(
+            doc.selectFirst(".screenshot-img, .backdrop img, meta[property=og:image]")
+        ) ?: poster
+
+        val plot = doc.selectFirst(".story-text, .storyline-box p, .movie
