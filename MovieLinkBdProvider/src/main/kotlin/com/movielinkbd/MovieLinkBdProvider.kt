@@ -15,6 +15,10 @@ class MovieLinkBdProvider : MainAPI() {
     override val hasQuickSearch = false
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
+    private val yearRegex = Regex("(19|20)\\d{2}")
+    private val epNumRegex = Regex("(\\d+)$")
+    private val mediaUrlRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
+
     override val mainPage = mainPageOf(
         "$mainUrl/movies/" to "Latest Movies",
         "$mainUrl/tvshows/" to "TV Series",
@@ -116,16 +120,16 @@ class MovieLinkBdProvider : MainAPI() {
                     val epAnchor = li.selectFirst(".episodiotitle a, a[href]") ?: continue
                     val epUrl = fixUrlNull(epAnchor.attr("href")) ?: continue
                     val numerando = li.selectFirst(".numerando")?.text()?.trim() ?: ""
-                    val epNum = Regex("(\\d+)$").find(numerando)?.value?.toIntOrNull() ?: (eIdx + 1)
+                    val epNum = epNumRegex.find(numerando)?.value?.toIntOrNull() ?: (eIdx + 1)
                     val epTitle = epAnchor.text().trim().ifBlank { "Episode $epNum" }
                     val epThumb = extractImageUrl(li.selectFirst(".imagen img, img")) ?: fallbackPoster
 
                     episodes.add(
                         newEpisode(epUrl) {
-                            this.name = epTitle
-                            this.season = seasonNum
-                            this.episode = epNum
-                            this.posterUrl = epThumb
+                            name = epTitle
+                            season = seasonNum
+                            episode = epNum
+                            posterUrl = epThumb
                         }
                     )
                 }
@@ -142,18 +146,56 @@ class MovieLinkBdProvider : MainAPI() {
 
             episodes.add(
                 newEpisode(epUrl) {
-                    this.name = epTitle
-                    this.season = 1
-                    this.episode = idx + 1
-                    this.posterUrl = fallbackPoster
+                    name = epTitle
+                    season = 1
+                    episode = idx + 1
+                    posterUrl = fallbackPoster
                 }
             )
         }
         return episodes
     }
 
+    private fun buildTvResponse(
+        title: String,
+        url: String,
+        poster: String?,
+        backdrop: String?,
+        plot: String?,
+        year: Int?,
+        tags: List<String>,
+        episodes: List<Episode>
+    ): TvSeriesLoadResponse {
+        return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+            posterUrl = poster
+            backgroundPosterUrl = backdrop
+            this.plot = plot
+            this.year = year
+            this.tags = tags
+        }
+    }
+
+    private fun buildMovieResponse(
+        title: String,
+        url: String,
+        poster: String?,
+        backdrop: String?,
+        plot: String?,
+        year: Int?,
+        tags: List<String>
+    ): MovieLoadResponse {
+        return newMovieLoadResponse(title, url, TvType.Movie, url) {
+            posterUrl = poster
+            backgroundPosterUrl = backdrop
+            this.plot = plot
+            this.year = year
+            this.tags = tags
+        }
+    }
+
     override suspend fun load(url: String): LoadResponse? {
-        val doc = app.get(url).document
+        val response = app.get(url)
+        val doc = response.document
 
         val rawTitle = doc.selectFirst(".sheader .data h1, h1.entry-title, .info h1, h1")?.text()?.trim()
         val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
@@ -171,31 +213,22 @@ class MovieLinkBdProvider : MainAPI() {
         }
 
         val dateText = doc.selectFirst(".sheader .extra .date, .year, .release")?.text() ?: ""
-        val year = Regex("(19|20)\\d{2}").find(dateText)?.value?.toIntOrNull()
+        val year = yearRegex.find(dateText)?.value?.toIntOrNull()
 
-        val tags = doc.select(".sgeneros a, .genres a, a[rel=tag]")
-            .mapNotNull { it.text().trim().ifBlank { null } }
+        val tags = mutableListOf<String>()
+        for (tagEl in doc.select(".sgeneros a, .genres a, a[rel=tag]")) {
+            val t = tagEl.text().trim()
+            if (t.isNotBlank()) tags.add(t)
+        }
 
         val hasEpisodeNodes = doc.selectFirst("#seasons .se-c .episodios li, .episodios li, .seasons-list .episode-item") != null
         val isTv = url.contains("/tvshows/") || url.contains("/series/") || hasEpisodeNodes
 
         return if (isTv) {
             val episodes = parseEpisodes(doc, poster)
-            newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
-                this.posterUrl = poster
-                this.backgroundPosterUrl = backdrop
-                this.plot = plot
-                this.year = year
-                this.tags = tags
-            }
+            buildTvResponse(title, url, poster, backdrop, plot, year, tags, episodes)
         } else {
-            newMovieLoadResponse(title, url, TvType.Movie, url) {
-                this.posterUrl = poster
-                this.backgroundPosterUrl = backdrop
-                this.plot = plot
-                this.year = year
-                this.tags = tags
-            }
+            buildMovieResponse(title, url, poster, backdrop, plot, year, tags)
         }
     }
 
@@ -251,8 +284,7 @@ class MovieLinkBdProvider : MainAPI() {
         }
 
         val html = doc.html()
-        val mediaRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
-        val directUrls = mediaRegex.findAll(html).map { it.value }.distinct().toList()
+        val directUrls = mediaUrlRegex.findAll(html).map { it.value }.distinct().toList()
         for (streamUrl in directUrls) {
             val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
             callback.invoke(
@@ -262,8 +294,8 @@ class MovieLinkBdProvider : MainAPI() {
                     url = streamUrl,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = data
-                    this.quality = Qualities.Unknown.value
+                    referer = data
+                    quality = Qualities.Unknown.value
                 }
             )
             found = true
@@ -298,8 +330,8 @@ class MovieLinkBdProvider : MainAPI() {
                     url = cleanUrl,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = referer
-                    this.quality = Qualities.Unknown.value
+                    referer = referer
+                    quality = Qualities.Unknown.value
                 }
             )
             return true
