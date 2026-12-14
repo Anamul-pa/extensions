@@ -19,7 +19,7 @@ class MovieLinkBdProvider : MainAPI() {
     private val mediaUrlRegex = Regex("""https?://[^\s"'<>\\]+\.(?:m3u8|mp4|mkv)(?:\?[^\s"'<>\\]*)?""")
     private val iframeUrlRegex = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val adOrJunkUrlRegex = Regex(
-        """(?i)(doubleclick|googlesyndication|googletagmanager|monetag|popunder|adsterra|juicyads|trafficjunky|exoclick|analytics|beacon|/ads?/|/promo|/pre-roll)"""
+        """(?i)(mlbd-1dm-guide|/vid/mlbd-|how2download|how2unzip|doubleclick|googlesyndication|googletagmanager|monetag|popunder|adsterra|juicyads|trafficjunky|exoclick|analytics|beacon|/ads?/|/promo|/pre-roll)"""
     )
 
     override val mainPage = mainPageOf(
@@ -309,6 +309,7 @@ class MovieLinkBdProvider : MainAPI() {
                         roundsStr = dlEl.attr("data-dr")
                     )
                     val resolvedUrl = fixUrlNull(decoded) ?: continue
+                    if (isLikelyAdOrJunk(resolvedUrl)) continue
                     if (visitedUrls.add(resolvedUrl)) {
                         if (handleEmbedOrDirect(resolvedUrl, pageUrl, subtitleCallback, callback, "$epLabel - $qualityText")) {
                             found = true
@@ -334,23 +335,9 @@ class MovieLinkBdProvider : MainAPI() {
                 roundsStr = dlEl.attr("data-dr")
             )
             val resolvedUrl = fixUrlNull(decoded) ?: continue
-            if (resolvedUrl == mainUrl || resolvedUrl == "$mainUrl/") continue
+            if (resolvedUrl == mainUrl || resolvedUrl == "$mainUrl/" || isLikelyAdOrJunk(resolvedUrl)) continue
             if (visitedUrls.add(resolvedUrl)) {
                 if (handleEmbedOrDirect(resolvedUrl, pageUrl, subtitleCallback, callback, label)) {
-                    found = true
-                }
-            }
-        }
-
-        if (!found) {
-            val hdFrame = doc.selectFirst("#mlbdHdFrame[src], #mlbdHdFrame[data-src]")
-            val rawFrameSrc = hdFrame?.attr("src")?.ifBlank { hdFrame.attr("data-src") }
-            val resolvedFrameSrc = fixUrlNull(rawFrameSrc)
-            if (!resolvedFrameSrc.isNullOrBlank() &&
-                !resolvedFrameSrc.contains("youtube-nocookie.com/embed/") &&
-                visitedUrls.add(resolvedFrameSrc)
-            ) {
-                if (handleEmbedOrDirect(resolvedFrameSrc, pageUrl, subtitleCallback, callback, "$name Player")) {
                     found = true
                 }
             }
