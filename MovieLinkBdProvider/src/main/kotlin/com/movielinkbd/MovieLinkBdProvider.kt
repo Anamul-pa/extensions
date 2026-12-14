@@ -156,46 +156,8 @@ class MovieLinkBdProvider : MainAPI() {
         return episodes
     }
 
-    private suspend fun buildTvResponse(
-        title: String,
-        url: String,
-        poster: String?,
-        backdrop: String?,
-        plot: String?,
-        year: Int?,
-        tags: List<String>,
-        episodes: List<Episode>
-    ): TvSeriesLoadResponse {
-        return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
-            posterUrl = poster
-            backgroundPosterUrl = backdrop
-            this.plot = plot
-            this.year = year
-            this.tags = tags
-        }
-    }
-
-    private suspend fun buildMovieResponse(
-        title: String,
-        url: String,
-        poster: String?,
-        backdrop: String?,
-        plot: String?,
-        year: Int?,
-        tags: List<String>
-    ): MovieLoadResponse {
-        return newMovieLoadResponse(title, url, TvType.Movie, url) {
-            posterUrl = poster
-            backgroundPosterUrl = backdrop
-            this.plot = plot
-            this.year = year
-            this.tags = tags
-        }
-    }
-
     override suspend fun load(url: String): LoadResponse? {
-        val response = app.get(url)
-        val doc = response.document
+        val doc = app.get(url).document
 
         val rawTitle = doc.selectFirst(".sheader .data h1, h1.entry-title, .info h1, h1")?.text()?.trim()
         val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
@@ -224,11 +186,23 @@ class MovieLinkBdProvider : MainAPI() {
         val hasEpisodeNodes = doc.selectFirst("#seasons .se-c .episodios li, .episodios li, .seasons-list .episode-item") != null
         val isTv = url.contains("/tvshows/") || url.contains("/series/") || hasEpisodeNodes
 
-        return if (isTv) {
+        if (isTv) {
             val episodes = parseEpisodes(doc, poster)
-            buildTvResponse(title, url, poster, backdrop, plot, year, tags, episodes)
-        } else {
-            buildMovieResponse(title, url, poster, backdrop, plot, year, tags)
+            return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+                posterUrl = poster
+                backgroundPosterUrl = backdrop
+                this.plot = plot
+                this.year = year
+                this.tags = tags
+            }
+        }
+
+        return newMovieLoadResponse(title, url, TvType.Movie, url) {
+            posterUrl = poster
+            backgroundPosterUrl = backdrop
+            this.plot = plot
+            this.year = year
+            this.tags = tags
         }
     }
 
@@ -293,10 +267,7 @@ class MovieLinkBdProvider : MainAPI() {
                     name = "$name Direct",
                     url = streamUrl,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = data
-                    this.quality = Qualities.Unknown.value
-                }
+                )
             )
             found = true
         }
@@ -329,10 +300,7 @@ class MovieLinkBdProvider : MainAPI() {
                     name = name,
                     url = cleanUrl,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.referer = referer
-                    this.quality = Qualities.Unknown.value
-                }
+                )
             )
             return true
         }
