@@ -37,8 +37,6 @@ jobs:
             echo "Build attempt $attempt of 5"
 
             if ./gradlew --no-configuration-cache \
-              :NovaHdProvider:make \
-              :FlaxferProvider:make \
               :HindiDubAnime:make \
               :TMDBEmbedProvider:make \
               :MovieLinkBdProvider:make; then
@@ -64,11 +62,11 @@ jobs:
       - name: Copy CS3 and plugins.json
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: |
+          rm -f temp_builds/NovaHdProvider.cs3
+          rm -f temp_builds/FlaxferProvider.cs3
           rm -f temp_builds/VidSrcProvider.cs3
           rm -f temp_builds/VidSrcWinProvider.cs3
           rm -f temp_builds/InternetArchiveProvider.cs3
-          cp -f NovaHdProvider/build/*.cs3 temp_builds/
-          cp -f FlaxferProvider/build/*.cs3 temp_builds/
           cp -f HindiDubAnime/build/*.cs3 temp_builds/
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
           cp -f MovieLinkBdProvider/build/*.cs3 temp_builds/
