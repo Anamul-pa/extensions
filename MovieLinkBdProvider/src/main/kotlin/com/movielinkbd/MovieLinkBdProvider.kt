@@ -156,7 +156,7 @@ class MovieLinkBdProvider : MainAPI() {
         return episodes
     }
 
-    private fun buildTvResponse(
+    private suspend fun buildTvResponse(
         title: String,
         url: String,
         poster: String?,
@@ -175,7 +175,7 @@ class MovieLinkBdProvider : MainAPI() {
         }
     }
 
-    private fun buildMovieResponse(
+    private suspend fun buildMovieResponse(
         title: String,
         url: String,
         poster: String?,
@@ -330,8 +330,8 @@ class MovieLinkBdProvider : MainAPI() {
                     url = cleanUrl,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    referer = referer
-                    quality = Qualities.Unknown.value
+                    this.referer = referer
+                    this.quality = Qualities.Unknown.value
                 }
             )
             return true
