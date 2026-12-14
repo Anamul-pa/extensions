@@ -66,11 +66,14 @@ class MovieLinkBdProvider : MainAPI() {
 
         val posterUrl = extractImageUrl(selectFirst("img.b-lazy, img"))
         val typeBadge = selectFirst(".type, .badge")?.text()?.lowercase() ?: ""
+        val epBadge = selectFirst(".ep-badge")?.text()?.lowercase() ?: ""
         val isAnime = href.contains("/anime/") || typeBadge.contains("anime")
         val isTv = href.contains("/series/") ||
             href.contains("/drama/") ||
             typeBadge.contains("series") ||
-            typeBadge.contains("drama")
+            typeBadge.contains("drama") ||
+            epBadge.contains("ep") ||
+            Regex("""\bS\d{1,2}\b""", RegexOption.IGNORE_CASE).containsMatchIn(title)
 
         return when {
             isAnime -> newAnimeSearchResponse(title, href, TvType.Anime) {
@@ -159,11 +162,9 @@ class MovieLinkBdProvider : MainAPI() {
 
         val hdEpButtons = doc.select("#mlbdHdGrid .mlbd-hdep, .mlbd-hdeps-grid .mlbd-hdep")
         val epCards = doc.select("#mlbdEpisodeDownloadGrid .ep-card, .ep-card")
+        val hasEpisodes = hdEpButtons.isNotEmpty() || epCards.isNotEmpty()
         val isAnime = url.contains("/anime/")
-        val isTv = url.contains("/series/") ||
-            url.contains("/drama/") ||
-            hdEpButtons.isNotEmpty() ||
-            epCards.isNotEmpty()
+        val isTv = url.contains("/series/") || url.contains("/drama/") || hasEpisodes
 
         if (!isTv && !isAnime) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
@@ -234,6 +235,8 @@ class MovieLinkBdProvider : MainAPI() {
                     posterUrl = poster
                 }
             )
+        } else {
+            episodes.sortWith(compareBy({ it.season ?: 1 }, { it.episode ?: Int.MAX_VALUE }))
         }
 
         return if (isAnime) {
