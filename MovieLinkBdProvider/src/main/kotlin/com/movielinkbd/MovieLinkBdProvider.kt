@@ -278,3 +278,27 @@ class MovieLinkBdProvider : MainAPI() {
                 backgroundPosterUrl = backdrop
                 this.plot = plot
                 this.year = year
+                this.tags = tags
+                addEpisodes(DubStatus.None, episodes)
+            }
+        } else {
+            return newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+                posterUrl = poster
+                backgroundPosterUrl = backdrop
+                this.plot = plot
+                this.year = year
+                this.tags = tags
+            }
+        }
+    }
+
+    // Playback links are intentionally disabled until an authorized stream API/source is configured.
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        return false
+    }
+}
