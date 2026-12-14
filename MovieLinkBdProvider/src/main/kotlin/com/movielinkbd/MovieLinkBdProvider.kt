@@ -292,13 +292,253 @@ class MovieLinkBdProvider : MainAPI() {
         }
     }
 
-    // Playback links are intentionally disabled until an authorized stream API/source is configured.
+    private fun decodeMlbdLink(b64: String?, seedHex: String?, roundsStr: String?): String? {
+        if (b64.isNullOrBlank()) return null
+        return try {
+            var x = (seedHex?.trim()?.toLongOrNull(16) ?: 0L) and 0xFFFFFFFFL
+            val rounds = roundsStr?.trim()?.toIntOrNull() ?: 0
+            for (i in 0 until rounds) {
+                x = (x * 1103515245L + 12345L) and 0xFFFFFFFFL
+            }
+            val raw = Base64.decode(b64.trim(), Base64.DEFAULT)
+            val sb = StringBuilder(raw.size)
+            for (byte in raw) {
+                x = (x * 1103515245L + 12345L) and 0xFFFFFFFFL
+                val keyByte = ((x ushr 16) and 255L).toInt()
+                val decodedChar = ((byte.toInt() and 0xFF) xor keyByte).toChar()
+                sb.append(decodedChar)
+            }
+            val out = sb.toString().trim()
+            if (out.startsWith("http") || out.startsWith("/")) out else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        return false
+        val targetEp = Regex("#ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val pageUrl = data.substringBefore("#")
+        val doc = app.get(pageUrl).document
+        var found = false
+        val visitedUrls = HashSet<String>()
+
+        if (targetEp != null) {
+            for (card in doc.select("#mlbdEpisodeDownloadGrid .ep-card, .ep-card")) {
+                val num = card.attr("data-episode-number").trim().toIntOrNull()
+                    ?: epNumRegex.find(card.selectFirst(".mlbd-episode-title")?.text() ?: "")?.value?.toIntOrNull()
+                if (num != targetEp) continue
+
+                var epLabel = card.selectFirst(".mlbd-episode-title")?.text()?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+                if (epLabel.isBlank()) epLabel = "Episode $targetEp"
+
+                for (dlEl in card.select("a[data-dl]")) {
+                    var qualityText = dlEl.selectFirst(".btn-text")?.text()?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+                    if (qualityText.isBlank()) qualityText = dlEl.text().replace(Regex("\\s+"), " ").trim()
+
+                    val decoded = decodeMlbdLink(
+                        b64 = dlEl.attr("data-dl"),
+                        seedHex = dlEl.attr("data-ds"),
+                        roundsStr = dlEl.attr("data-dr")
+                    )
+                    val resolvedUrl = fixUrlNull(decoded) ?: continue
+                    if (isLikelyAdOrJunk(resolvedUrl)) continue
+                    if (visitedUrls.add(resolvedUrl)) {
+                        val ok = handleEmbedOrDirect(resolvedUrl, pageUrl, subtitleCallback, callback, "$epLabel - $qualityText", visitedUrls)
+                        if (ok) found = true
+                    }
+                }
+            }
+        }
+
+        val generalDlElements = if (targetEp != null) {
+            doc.select(".movie-origin-details a[data-dl], .mlbd-origin-details a[data-dl]")
+                .filter { it.closest(".ep-card") == null }
+        } else {
+            doc.select("a[data-dl]")
+        }
+
+        for (dlEl in generalDlElements) {
+            var label = dlEl.selectFirst(".btn-text")?.text()?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+            if (label.isBlank()) label = dlEl.text().replace(Regex("\\s+"), " ").trim()
+            if (label.isBlank()) label = "$name Link"
+
+            val decoded = decodeMlbdLink(
+                b64 = dlEl.attr("data-dl"),
+                seedHex = dlEl.attr("data-ds"),
+                roundsStr = dlEl.attr("data-dr")
+            )
+            val resolvedUrl = fixUrlNull(decoded) ?: continue
+            if (resolvedUrl == mainUrl || resolvedUrl == "$mainUrl/" || isLikelyAdOrJunk(resolvedUrl)) continue
+            if (visitedUrls.add(resolvedUrl)) {
+                val ok = handleEmbedOrDirect(resolvedUrl, pageUrl, subtitleCallback, callback, label, visitedUrls)
+                if (ok) found = true
+            }
+        }
+
+        return found
+    }
+
+    private suspend fun handleEmbedOrDirect(
+        url: String,
+        referer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+        customName: String = name,
+        visitedUrls: HashSet<String> = HashSet()
+    ): Boolean {
+        val cleanUrl = url.trim().replace("&amp;", "&")
+        if (cleanUrl.isBlank() || isLikelyAdOrJunk(cleanUrl)) return false
+
+        if (isDirectStreamOrFileUrl(cleanUrl)) {
+            val isM3u8 = cleanUrl.contains(".m3u8", ignoreCase = true)
+            callback.invoke(
+                newExtractorLink(
+                    source = name,
+                    name = customName,
+                    url = cleanUrl,
+                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                ) {
+                    this.quality = parseQuality("$customName $cleanUrl")
+                    this.referer = referer
+                }
+            )
+            return true
+        }
+
+        if (loadExtractor(cleanUrl, referer, subtitleCallback, callback)) {
+            return true
+        }
+
+        return try {
+            val response = app.get(cleanUrl, referer = referer)
+            val finalUrl = response.url?.replace("&amp;", "&")
+            if (!finalUrl.isNullOrBlank() &&
+                finalUrl != cleanUrl &&
+                !isLikelyAdOrJunk(finalUrl) &&
+                isDirectStreamOrFileUrl(finalUrl)
+            ) {
+                val isM3u8 = finalUrl.contains(".m3u8", ignoreCase = true)
+                callback.invoke(
+                    newExtractorLink(
+                        source = name,
+                        name = customName,
+                        url = finalUrl,
+                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    ) {
+                        this.quality = parseQuality("$customName $finalUrl")
+                        this.referer = cleanUrl
+                    }
+                )
+                return true
+            }
+
+            val subDoc = response.document
+            val subHtml = response.text
+            var subFound = false
+            val emittedUrls = HashSet<String>()
+
+            fun emitLink(rawUrl: String?, linkName: String, linkReferer: String) {
+                val fixed = fixUrlNull(rawUrl)?.replace("&amp;", "&")?.trim() ?: return
+                if (fixed.isBlank() || isLikelyAdOrJunk(fixed) || !emittedUrls.add(fixed)) return
+                val isM3u8 = fixed.contains(".m3u8", ignoreCase = true)
+                callback.invoke(
+                    newExtractorLink(
+                        source = name,
+                        name = linkName,
+                        url = fixed,
+                        type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    ) {
+                        this.quality = parseQuality("$linkName $fixed")
+                        this.referer = linkReferer
+                    }
+                )
+                subFound = true
+            }
+
+            val fileTitle = subDoc.selectFirst(".dlh-htitle, .mlbd-exact-filename")?.text()?.trim() ?: ""
+            val ctaLinks = subDoc.select(
+                "a.dlh-cta.mp4[href], a.dlh-cta[href], a[href*='r2.cloudflarestorage.com'], a[href*='fsl-cdn'], a[href*='movielinkbdcdn1.workers.dev']"
+            )
+            for (cta in ctaLinks) {
+                val href = fixUrlNull(cta.attr("href")) ?: continue
+                if (isLikelyAdOrJunk(href)) continue
+                var btnLabel = cta.attr("data-btn").trim()
+                if (btnLabel.isBlank()) btnLabel = cta.text().replace(Regex("\\s+"), " ").trim()
+                if (btnLabel.isBlank()) btnLabel = "$customName Fast Cloud"
+                val displayName = if (fileTitle.isNotBlank()) "$btnLabel ($fileTitle)" else btnLabel
+                emitLink(href, displayName, cleanUrl)
+            }
+
+            for (row in subDoc.select(".dlh-rbody a.dlh-arow[href]")) {
+                val host = row.attr("data-host").lowercase()
+                if (host == "telegram-entry" || host == "xcloud") continue
+                val nextHref = fixUrlNull(row.attr("href")) ?: continue
+                if (nextHref == cleanUrl || isLikelyAdOrJunk(nextHref) || !visitedUrls.add(nextHref)) continue
+                var rowTitle = row.selectFirst(".dlh-atx b")?.text()?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+                if (rowTitle.isBlank()) rowTitle = row.attr("data-btn").trim()
+                if (rowTitle.isBlank()) rowTitle = "$customName Server"
+                val ok = handleEmbedOrDirect(nextHref, cleanUrl, subtitleCallback, callback, "$customName - $rowTitle", visitedUrls)
+                if (ok) subFound = true
+            }
+
+            for (match in fslWorkerRegex.findAll(subHtml)) {
+                emitLink(match.value, "$customName FSL CDN", cleanUrl)
+            }
+
+            for (aTag in subDoc.select("a[href]")) {
+                val href = fixUrlNull(aTag.attr("href")) ?: continue
+                if (href.contains("fsl-cdn", ignoreCase = true) ||
+                    href.contains("movielinkbdcdn1.workers.dev", ignoreCase = true) ||
+                    href.contains("r2.cloudflarestorage.com", ignoreCase = true)
+                ) {
+                    var label = aTag.text().replace(Regex("\\s+"), " ").trim()
+                    if (label.isBlank()) label = "$customName Direct"
+                    emitLink(href, label, cleanUrl)
+                }
+            }
+
+            for (match in mediaUrlRegex.findAll(subHtml)) {
+                emitLink(match.value, "$customName Stream", cleanUrl)
+            }
+
+            for (dlAnchor in subDoc.select("a[href]")) {
+                val href = fixUrlNull(dlAnchor.attr("href")) ?: continue
+                if (href == cleanUrl || isLikelyAdOrJunk(href) || emittedUrls.contains(href)) continue
+                val textLower = dlAnchor.text().lowercase()
+                val hrefLower = href.lowercase()
+                if (isDirectStreamOrFileUrl(hrefLower)) {
+                    var anchorName = dlAnchor.text().replace(Regex("\\s+"), " ").trim()
+                    if (anchorName.isBlank()) anchorName = "$customName File"
+                    emitLink(href, anchorName, cleanUrl)
+                } else if (hrefLower.contains("download") ||
+                    hrefLower.contains("stream") ||
+                    textLower.contains("download") ||
+                    textLower.contains("watch") ||
+                    textLower.contains("stream")
+                ) {
+                    if (!href.startsWith(mainUrl) && loadExtractor(href, cleanUrl, subtitleCallback, callback)) {
+                        subFound = true
+                    }
+                }
+            }
+
+            for (match in iframeUrlRegex.findAll(subHtml)) {
+                val innerSrc = fixUrlNull(match.groupValues.getOrNull(1)) ?: continue
+                if (innerSrc != cleanUrl && !isLikelyAdOrJunk(innerSrc)) {
+                    if (loadExtractor(innerSrc, cleanUrl, subtitleCallback, callback)) {
+                        subFound = true
+                    }
+                }
+            }
+
+            subFound
+        } catch (_: Exception) {
+            false
+        }
     }
 }
