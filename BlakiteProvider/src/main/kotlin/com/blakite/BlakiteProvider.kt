@@ -28,7 +28,7 @@ class BlakiteProvider : MainAPI() {
 
     private data class MediaEntry(
         val key: String,
-        val categoryType: String, // "Movie", "Series", "Drama"
+        val categoryType: String,
         val title: String,
         val poster: String?,
         val backdrop: String?,
@@ -36,7 +36,7 @@ class BlakiteProvider : MainAPI() {
         val language: String,
         val status: String,
         val year: Int?,
-        val ratingScore: Int?,
+        val ratingScore: Double?,
         val genres: List<String>,
         val tmdbId: String?,
         val movieRid: String?,
@@ -47,16 +47,15 @@ class BlakiteProvider : MainAPI() {
     private fun cleanText(raw: String?): String? {
         if (raw == null) return null
         val t = raw.trim()
-        return if (t.isEmpty() || t.equals("null", ignoreCase = true)) null else t
+        if (t.isEmpty() || t.equals("null", ignoreCase = true)) return null
+        return t
     }
 
     private fun validUrl(raw: String?): String? {
         val t = cleanText(raw) ?: return null
-        return when {
-            t.startsWith("https://") || t.startsWith("http://") -> t
-            t.startsWith("//") -> "https:$t"
-            else -> null
-        }
+        if (t.startsWith("https://") || t.startsWith("http://")) return t
+        if (t.startsWith("//")) return "https:$t"
+        return null
     }
 
     private fun parseTimestamp(raw: String?): Long {
@@ -72,6 +71,100 @@ class BlakiteProvider : MainAPI() {
         }
     }
 
+    private fun extractFourDigitYear(dateStr: String): Int? {
+        val digits = dateStr.filter { it.isDigit() }
+        if (digits.length < 4) return null
+        return digits.take(4).toIntOrNull()
+    }
+
+    private fun parseGenres(tmdbObj: JSONObject?): List<String> {
+        val genresList = ArrayList<String>()
+        val genresArr: JSONArray? = tmdbObj?.optJSONArray("genres")
+        if (genresArr != null) {
+            for (i in 0 until genresArr.length()) {
+                val gRaw = cleanText(genresArr.optString(i)) ?: continue
+                val parts = gRaw.split("&")
+                for (part in parts) {
+                    val g = part.trim()
+                    if (g.isNotEmpty() && !genresList.contains(g)) {
+                        genresList.add(g)
+                    }
+                }
+            }
+        }
+        return genresList
+    }
+
+    private fun computeSortTime(item: JSONObject, seasonsObj: JSONObject?, relDate: String): Long {
+        var best = maxOf(
+            parseTimestamp(item.optString("updatedAt")),
+            parseTimestamp(item.optString("createdAt")),
+            parseTimestamp(relDate)
+        )
+        if (seasonsObj != null) {
+            val sKeys = seasonsObj.keys()
+            while (sKeys.hasNext()) {
+                val sObj = seasonsObj.optJSONObject(sKeys.next()) ?: continue
+                best = maxOf(
+                    best,
+                    parseTimestamp(sObj.optString("updatedAt")),
+                    parseTimestamp(sObj.optString("createdAt"))
+                )
+            }
+        }
+        return best
+    }
+
+    private fun parseSingleEntry(itemKey: String, item: JSONObject, typeName: String): MediaEntry {
+        val title = cleanText(item.optString("title")) ?: "Unknown"
+        val langStr = cleanText(item.optString("language")) ?: "Sub/Dub"
+        val statusStr = cleanText(item.optString("status"))
+            ?: if (typeName == "Movie") "Released" else "Ongoing"
+
+        val imgObj = item.optJSONObject("IMAGES")
+        val poster = validUrl(imgObj?.optString("poster"))
+            ?: validUrl(imgObj?.optString("thumbnail"))
+            ?: validUrl(imgObj?.optString("backdrop"))
+        val backdrop = validUrl(imgObj?.optString("backdrop")) ?: poster
+
+        val tmdbObj = item.optJSONObject("TMDB_DATA")
+        val s1 = cleanText(tmdbObj?.optString("synopsis"))
+        val s2 = cleanText(tmdbObj?.optString("overview"))
+        val s3 = cleanText(item.optString("synopsis"))
+        val synopsis = s1 ?: s2 ?: s3
+
+        val relDate = cleanText(tmdbObj?.optString("releaseDate")) ?: ""
+        val year = extractFourDigitYear(relDate)
+
+        val r1 = tmdbObj?.optString("rating")?.toDoubleOrNull()
+        val r2 = tmdbObj?.optString("vote_average")?.toDoubleOrNull()
+        val ratingScore = r1 ?: r2
+
+        val genresList = parseGenres(tmdbObj)
+        val tmdbId = cleanText(item.optString("tmdbId")) ?: cleanText(tmdbObj?.optString("id"))
+        val movieRid = cleanText(item.optString("rid"))
+        val seasonsObj = item.optJSONObject("seasons")
+        val sortTime = computeSortTime(item, seasonsObj, relDate)
+
+        return MediaEntry(
+            key = itemKey,
+            categoryType = typeName,
+            title = title,
+            poster = poster,
+            backdrop = backdrop,
+            synopsis = synopsis,
+            language = langStr,
+            status = statusStr,
+            year = year,
+            ratingScore = ratingScore,
+            genres = genresList,
+            tmdbId = tmdbId,
+            movieRid = movieRid,
+            seasonsObj = seasonsObj,
+            sortTime = sortTime
+        )
+    }
+
     private fun parseAllEntries(rootData: JSONObject): List<MediaEntry> {
         val result = ArrayList<MediaEntry>()
         val groups = listOf(
@@ -80,92 +173,15 @@ class BlakiteProvider : MainAPI() {
             "dramas" to "Drama"
         )
 
-        for ((objKey, typeName) in groups) {
+        for (pair in groups) {
+            val objKey = pair.first
+            val typeName = pair.second
             val mapObj = rootData.optJSONObject(objKey) ?: continue
             val keys = mapObj.keys()
             while (keys.hasNext()) {
                 val itemKey = keys.next()
                 val item = mapObj.optJSONObject(itemKey) ?: continue
-
-                val title = cleanText(item.optString("title")) ?: "Unknown"
-                val langStr = cleanText(item.optString("language")) ?: "Sub/Dub"
-                val statusStr = cleanText(item.optString("status"))
-                    ?: if (typeName == "Movie") "Released" else "Ongoing"
-
-                val imgObj = item.optJSONObject("IMAGES")
-                val poster = validUrl(imgObj?.optString("poster"))
-                    ?: validUrl(imgObj?.optString("thumbnail"))
-                    ?: validUrl(imgObj?.optString("backdrop"))
-                val backdrop = validUrl(imgObj?.optString("backdrop")) ?: poster
-
-                val tmdbObj = item.optJSONObject("TMDB_DATA")
-                val synopsis = cleanText(tmdbObj?.optString("synopsis"))
-                    ?: cleanText(tmdbObj?.optString("overview"))
-                    ?: cleanText(item.optString("synopsis"))
-
-                val relDate = cleanText(tmdbObj?.optString("releaseDate")) ?: ""
-                val year = Regex("(\\d{4})").find(relDate)?.groupValues?.getOrNull(1)?.toIntOrNull()
-
-                val ratingDouble = tmdbObj?.optString("rating")?.toDoubleOrNull()
-                    ?: tmdbObj?.optString("vote_average")?.toDoubleOrNull()
-                val ratingScore = ratingDouble?.let { (it * 10).toInt().coerceIn(0, 100) }
-
-                val genresList = ArrayList<String>()
-                val genresArr: JSONArray? = tmdbObj?.optJSONArray("genres")
-                if (genresArr != null) {
-                    for (i in 0 until genresArr.length()) {
-                        val gRaw = cleanText(genresArr.optString(i)) ?: continue
-                        gRaw.split("&").forEach { part ->
-                            val g = part.trim()
-                            if (g.isNotEmpty() && !genresList.contains(g)) {
-                                genresList.add(g)
-                            }
-                        }
-                    }
-                }
-
-                val tmdbId = cleanText(item.optString("tmdbId"))
-                    ?: cleanText(tmdbObj?.optString("id"))
-                val movieRid = cleanText(item.optString("rid"))
-                val seasonsObj = item.optJSONObject("seasons")
-
-                var sortTime = maxOf(
-                    parseTimestamp(item.optString("updatedAt")),
-                    parseTimestamp(item.optString("createdAt")),
-                    parseTimestamp(relDate)
-                )
-
-                if (seasonsObj != null) {
-                    val sKeys = seasonsObj.keys()
-                    while (sKeys.hasNext()) {
-                        val sObj = seasonsObj.optJSONObject(sKeys.next()) ?: continue
-                        sortTime = maxOf(
-                            sortTime,
-                            parseTimestamp(sObj.optString("updatedAt")),
-                            parseTimestamp(sObj.optString("createdAt"))
-                        )
-                    }
-                }
-
-                result.add(
-                    MediaEntry(
-                        key = itemKey,
-                        categoryType = typeName,
-                        title = title,
-                        poster = poster,
-                        backdrop = backdrop,
-                        synopsis = synopsis,
-                        language = langStr,
-                        status = statusStr,
-                        year = year,
-                        ratingScore = ratingScore,
-                        genres = genresList,
-                        tmdbId = tmdbId,
-                        movieRid = movieRid,
-                        seasonsObj = seasonsObj,
-                        sortTime = sortTime
-                    )
-                )
+                result.add(parseSingleEntry(itemKey, item, typeName))
             }
         }
 
@@ -237,8 +253,20 @@ class BlakiteProvider : MainAPI() {
     }
 
     private fun extractQueryParam(url: String, param: String): String? {
-        return Regex("[?&]${Regex.escape(param)}=([^&]+)")
-            .find(url)?.groupValues?.getOrNull(1)
+        val qIndex = url.indexOf('?')
+        if (qIndex < 0) return null
+        val queryStr = url.substring(qIndex + 1)
+        val pairs = queryStr.split("&")
+        for (p in pairs) {
+            val eqIdx = p.indexOf('=')
+            if (eqIdx > 0) {
+                val k = p.substring(0, eqIdx)
+                if (k == param) {
+                    return p.substring(eqIdx + 1)
+                }
+            }
+        }
+        return null
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -249,6 +277,8 @@ class BlakiteProvider : MainAPI() {
             it.key == itemId && (itemType == null || it.categoryType.equals(itemType, ignoreCase = true))
         } ?: all.firstOrNull { it.key == itemId } ?: return null
 
+        val rScore = entry.ratingScore
+
         if (entry.categoryType == "Movie") {
             val epData = "${entry.key}:Movie:1:1"
             return newMovieLoadResponse(entry.title, url, TvType.Movie, epData) {
@@ -256,7 +286,9 @@ class BlakiteProvider : MainAPI() {
                 backgroundPosterUrl = entry.backdrop
                 plot = entry.synopsis
                 year = entry.year
-                score = entry.ratingDouble?.let { Score.from10(it) }
+                if (rScore != null) {
+                    score = Score.from10(rScore)
+                }
                 tags = entry.genres
             }
         }
@@ -317,33 +349,127 @@ class BlakiteProvider : MainAPI() {
             backgroundPosterUrl = entry.backdrop
             plot = entry.synopsis
             year = entry.year
-            score = entry.ratingDouble?.let { Score.from10(it) }
+            if (rScore != null) {
+                score = Score.from10(rScore)
+            }
             tags = entry.genres
             addEpisodes(DubStatus.Subbed, episodes)
         }
     }
 
+    private fun extractUrlTokens(text: String, extension: String): List<String> {
+        val found = ArrayList<String>()
+        val normalized = text.replace("\\/", "/").replace("\\u0026", "&")
+        val lowerExt = extension.lowercase()
+        var idx = 0
+        while (idx < normalized.length) {
+            val foundIdx = normalized.lowercase().indexOf(lowerExt, idx)
+            if (foundIdx < 0) break
+            var start = foundIdx
+            while (start > 0) {
+                val prev4 = if (start >= 4) normalized.substring(start - 4, start) else ""
+                val prev5 = if (start >= 5) normalized.substring(start - 5, start) else ""
+                if (prev4 == "http" || prev5 == "https") {
+                    start = if (prev5 == "https") start - 5 else start - 4
+                    break
+                }
+                start--
+            }
+            if (start >= 0 && (normalized.startsWith("http://", start) || normalized.startsWith("https://", start))) {
+                var end = foundIdx + extension.length
+                while (end < normalized.length) {
+                    val ch = normalized[end]
+                    if (ch.isWhitespace() || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == '\\') {
+                        break
+                    }
+                    end++
+                }
+                val candidate = normalized.substring(start, end).trimEnd(',', ';')
+                if (candidate.startsWith("http") && !found.contains(candidate)) {
+                    found.add(candidate)
+                }
+            }
+            idx = foundIdx + extension.length
+        }
+        return found
+    }
+
+    private fun extractIframeSrcs(html: String): List<String> {
+        val found = ArrayList<String>()
+        val normalized = html.replace("\\/", "/").replace("\\u0026", "&")
+        var pos = 0
+        while (pos < normalized.length) {
+            val iframeIdx = normalized.lowercase().indexOf("<iframe", pos)
+            if (iframeIdx < 0) break
+            val tagEnd = normalized.indexOf('>', iframeIdx)
+            if (tagEnd < 0) break
+            val tagStr = normalized.substring(iframeIdx, tagEnd + 1)
+            val srcPos = tagStr.lowercase().indexOf("src=")
+            if (srcPos >= 0) {
+                val afterEq = tagStr.substring(srcPos + 4).trimStart()
+                if (afterEq.isNotEmpty()) {
+                    val quote = afterEq[0]
+                    if (quote == '"' || quote == '\'') {
+                        val closeQ = afterEq.indexOf(quote, 1)
+                        if (closeQ > 1) {
+                            val rawSrc = afterEq.substring(1, closeQ).trim()
+                            val fullSrc = validUrl(rawSrc)
+                                ?: if (rawSrc.startsWith("/")) "$serverBase$rawSrc" else null
+                            if (fullSrc != null && !found.contains(fullSrc)) {
+                                found.add(fullSrc)
+                            }
+                        }
+                    }
+                }
+            }
+            pos = tagEnd + 1
+        }
+        return found
+    }
+
     private fun extractStreamsFromHtml(html: String): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
-        val unescaped = html.replace("\\/", "/").replace("\\u0026", "&")
-
-        Regex("""https?://[^\s"'<>\\)]+\.m3u8[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
-            .findAll(unescaped)
-            .forEach { out.add("HLS" to it.value.trimEnd(',', ';')) }
-
-        Regex("""https?://[^\s"'<>\\)]+\.mp4[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
-            .findAll(unescaped)
-            .forEach { out.add("MP4" to it.value.trimEnd(',', ';')) }
-
-        Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .findAll(unescaped)
-            .forEach { m ->
-                val rawSrc = m.groupValues.getOrNull(1)?.trim()
-                val fullSrc = validUrl(rawSrc) ?: if (rawSrc?.startsWith("/") == true) "$serverBase$rawSrc" else null
-                if (fullSrc != null) out.add("Embed" to fullSrc)
-            }
-
+        for (u in extractUrlTokens(html, ".m3u8")) out.add("HLS" to u)
+        for (u in extractUrlTokens(html, ".mp4")) out.add("MP4" to u)
+        for (u in extractIframeSrcs(html)) out.add("Embed" to u)
         return out
+    }
+
+    private fun resolveRid(entry: MediaEntry?, isMovie: Boolean, seasonNum: Int, epNum: Int): String? {
+        if (entry == null) return null
+        if (isMovie) return entry.movieRid
+        val sObj = entry.seasonsObj?.optJSONObject(seasonNum.toString())
+            ?: entry.seasonsObj?.optJSONObject(seasonNum.toString().padStart(2, '0'))
+        val rawRid = sObj?.optJSONObject("rid")?.optString(epNum.toString())
+        return cleanText(rawRid)
+    }
+
+    private fun collectCandidates(
+        isMovie: Boolean,
+        seasonNum: Int,
+        epNum: Int,
+        tmdbId: String?,
+        rid: String?
+    ): List<Pair<String, String>> {
+        val candidates = ArrayList<Pair<String, String>>()
+        if (!rid.isNullOrBlank()) {
+            val encRid = URLEncoder.encode(rid, "UTF-8")
+            candidates.add("Prime" to "$serverBase/Player/p1.php?rid=$encRid")
+            candidates.add("Ultra" to "$serverBase/Player/p2.php?rid=$encRid")
+            candidates.add("Max" to "$serverBase/Player/p3.php?rid=$encRid")
+        }
+        if (!tmdbId.isNullOrBlank()) {
+            val encTmdb = URLEncoder.encode(tmdbId, "UTF-8")
+            if (isMovie) {
+                candidates.add("Primary" to "${primaryEmbedBase}?tmdbId=$encTmdb")
+                candidates.add("Blakite Embed" to "$serverBase/embed/$encTmdb")
+            } else {
+                val encEp = URLEncoder.encode("$seasonNum-$epNum", "UTF-8")
+                candidates.add("Primary" to "${primaryEmbedBase}?tmdbId=$encTmdb&id=$encEp")
+                candidates.add("Blakite Embed" to "$serverBase/embed/$encTmdb/$encEp")
+            }
+        }
+        return candidates
     }
 
     override suspend fun loadLinks(
@@ -365,57 +491,27 @@ class BlakiteProvider : MainAPI() {
             emptyList()
         }
         val entry = all.firstOrNull { it.key == itemKey }
-
         val tmdbId = entry?.tmdbId
-        val rid: String? = if (entry != null) {
-            if (isMovie) {
-                entry.movieRid
-            } else {
-                val sObj = entry.seasonsObj?.optJSONObject(seasonNum.toString())
-                    ?: entry.seasonsObj?.optJSONObject(seasonNum.toString().padStart(2, '0'))
-                sObj?.optJSONObject("rid")?.optString(epNum.toString())?.takeIf {
-                    it.isNotEmpty() && !it.equals("null", ignoreCase = true)
-                }
-            }
-        } else {
-            null
-        }
-
-        val candidates = ArrayList<Pair<String, String>>()
-
-        if (!rid.isNullOrBlank()) {
-            val encRid = URLEncoder.encode(rid, "UTF-8")
-            candidates.add("Prime" to "$serverBase/Player/p1.php?rid=$encRid")
-            candidates.add("Ultra" to "$serverBase/Player/p2.php?rid=$encRid")
-            candidates.add("Max" to "$serverBase/Player/p3.php?rid=$encRid")
-        }
-
-        if (!tmdbId.isNullOrBlank()) {
-            val encTmdb = URLEncoder.encode(tmdbId, "UTF-8")
-            if (isMovie) {
-                candidates.add("Primary" to "${primaryEmbedBase}?tmdbId=$encTmdb")
-                candidates.add("Blakite Embed" to "$serverBase/embed/$encTmdb")
-            } else {
-                val encEp = URLEncoder.encode("$seasonNum-$epNum", "UTF-8")
-                candidates.add("Primary" to "${primaryEmbedBase}?tmdbId=$encTmdb&id=$encEp")
-                candidates.add("Blakite Embed" to "$serverBase/embed/$encTmdb/$encEp")
-            }
-        }
-
+        val rid = resolveRid(entry, isMovie, seasonNum, epNum)
+        val candidates = collectCandidates(isMovie, seasonNum, epNum, tmdbId, rid)
         if (candidates.isEmpty()) return false
 
         var foundAny = false
         val seenUrls = HashSet<String>()
         val watchRef = "$mainUrl/2026/12/streaming.html?type=$itemType&id=$itemKey&s=$seasonNum&episode=$epNum"
 
-        for ((label, targetUrl) in candidates) {
+        for (cand in candidates) {
+            val label = cand.first
+            val targetUrl = cand.second
             if (!seenUrls.add(targetUrl)) continue
             try {
                 val resp = app.get(targetUrl, referer = watchRef)
                 val extracted = extractStreamsFromHtml(resp.text)
                 var directEmitted = false
 
-                for ((kind, streamCandidate) in extracted) {
+                for (extItem in extracted) {
+                    val kind = extItem.first
+                    val streamCandidate = extItem.second
                     if (!seenUrls.add(streamCandidate)) continue
                     if (kind == "HLS" || kind == "MP4") {
                         val isM3u8 = streamCandidate.contains(".m3u8", ignoreCase = true)
@@ -439,7 +535,9 @@ class BlakiteProvider : MainAPI() {
                     } else if (kind == "Embed") {
                         val subResp = app.get(streamCandidate, referer = targetUrl)
                         val nestedMedia = extractStreamsFromHtml(subResp.text)
-                        for ((nKind, nUrl) in nestedMedia) {
+                        for (nestedItem in nestedMedia) {
+                            val nKind = nestedItem.first
+                            val nUrl = nestedItem.second
                             if ((nKind == "HLS" || nKind == "MP4") && seenUrls.add(nUrl)) {
                                 val isM3u8 = nUrl.contains(".m3u8", ignoreCase = true)
                                 callback.invoke(
