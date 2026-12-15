@@ -53,22 +53,4 @@ class ShikaiProvider : MainAPI() {
     private fun pickTitle(titleObj: JSONObject?): String {
         if (titleObj == null) return "Unknown Anime"
         val eng = titleObj.optString("english").trim()
-        if (eng.isNotEmpty() && eng != "null") return eng
-        val rom = titleObj.optString("romaji").trim()
-        if (rom.isNotEmpty() && rom != "null") return rom
-        val nat = titleObj.optString("native").trim()
-        if (nat.isNotEmpty() && nat != "null") return nat
-        return "Unknown Anime"
-    }
-
-    private fun pickCover(mediaObj: JSONObject): String? {
-        val banner = mediaObj.optString("bannerImage").trim()
-        val coverObj = mediaObj.optJSONObject("coverImage")
-        val extra = coverObj?.optString("extraLarge")?.trim() ?: ""
-        val large = coverObj?.optString("large")?.trim() ?: ""
-        val med = coverObj?.optString("medium")?.trim() ?: ""
-        return listOf(extra, large, med, banner)
-            .firstOrNull { it.isNotEmpty() && it != "null" && it.startsWith("http") }
-    }
-
-    private fun toSearchResponse(mediaObj: JSON
+        if (eng.isNotEmpty() && eng
