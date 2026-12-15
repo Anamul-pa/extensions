@@ -37,7 +37,6 @@ jobs:
             echo "Build attempt $attempt of 5"
 
             if ./gradlew --no-configuration-cache \
-              :HindiDubAnime:make \
               :TMDBEmbedProvider:make \
               :MovieLinkBdProvider:make; then
               break
@@ -64,10 +63,10 @@ jobs:
         run: |
           rm -f temp_builds/NovaHdProvider.cs3
           rm -f temp_builds/FlaxferProvider.cs3
+          rm -f temp_builds/HindiDubAnime.cs3
           rm -f temp_builds/VidSrcProvider.cs3
           rm -f temp_builds/VidSrcWinProvider.cs3
           rm -f temp_builds/InternetArchiveProvider.cs3
-          cp -f HindiDubAnime/build/*.cs3 temp_builds/
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
           cp -f MovieLinkBdProvider/build/*.cs3 temp_builds/
 
