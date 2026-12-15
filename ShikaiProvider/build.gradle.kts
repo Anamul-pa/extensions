@@ -1,38 +1,11 @@
-import com.lagradost.cloudstream3.gradle.CloudstreamExtension
+version = 1
 
-plugins {
-    id("com.android.library")
-    id("org.jetbrains.kotlin.android")
-}
-
-android {
-    compileSdk = 34
-    namespace = "com.shikai"
-
-    defaultConfig {
-        minSdk = 21
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
-
-    kotlinOptions {
-        jvmTarget = "1.8"
-    }
-}
-
-dependencies {
-    val cloudstream by configurations
-    cloudstream("com.lagradost.cloudstream3:cloudstream:pre-release")
-    implementation("org.json:json:20240303")
-}
-
-configure<CloudstreamExtension> {
-    description = "Watch Anime with Sub & Dub from Shikai"
+cloudstream {
+    language = "en"
+    description = "Shikai Anime Sub & Dub Provider"
+    authors = listOf("Anamul")
     status = 1
     tvTypes = listOf("Anime", "TvSeries", "Movie")
-    language = "en"
+    requiresResources = false
     iconUrl = "https://shikai.biz/favicon-512x512.png"
 }
