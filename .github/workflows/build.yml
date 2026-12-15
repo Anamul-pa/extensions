@@ -38,7 +38,8 @@ jobs:
 
             if ./gradlew --no-configuration-cache \
               :TMDBEmbedProvider:make \
-              :MovieLinkBdProvider:make; then
+              :MovieLinkBdProvider:make \
+              :BlakiteProvider:make; then
               break
             fi
 
@@ -69,6 +70,7 @@ jobs:
           rm -f temp_builds/InternetArchiveProvider.cs3
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
           cp -f MovieLinkBdProvider/build/*.cs3 temp_builds/
+          cp -f BlakiteProvider/build/*.cs3 temp_builds/
 
           cp -f plugins.json temp_builds/plugins.json
 
