@@ -428,4 +428,344 @@ class BlakiteProvider : MainAPI() {
         var searchPos = 0
         while (searchPos < html.length) {
             val btnStart = html.indexOf("quality-btn", searchPos, ignoreCase = true)
-            if (btnStart < 0)
+            if (btnStart < 0) break
+            val divOpen = html.lastIndexOf('<', btnStart).coerceAtLeast(0)
+            val divClose = html.indexOf("</div>", btnStart, ignoreCase = true)
+            if (divClose < 0) break
+            val block = html.substring(divOpen, divClose + 6)
+
+            val dataUrlAttr = extractAttr(block, "data-url")
+                ?: extractAttr(block, "data-src")
+                ?: extractAttr(block, "data-link")
+            val decodedUrl = dataUrlAttr?.let { decodeHtmlEntities(it).trim() }
+            val validStreamUrl = validUrl(decodedUrl)
+
+            if (validStreamUrl != null) {
+                val rawLabel = extractInnerText(block, "quality-label")?.trim()
+                    ?: extractAttr(block, "data-filename")?.substringAfter('[')?.substringBefore(']')
+                val (qLabel, qInt) = detectQualityAndLabelFromUrl(validStreamUrl, rawLabel)
+                val lowerBlock = block.lowercase()
+                val isHls = validStreamUrl.contains(".m3u8", ignoreCase = true) ||
+                    lowerBlock.contains("m3u8") ||
+                    lowerBlock.contains("mpegurl")
+                result.add(
+                    ExtractedStream(
+                        label = qLabel,
+                        url = validStreamUrl,
+                        isM3u8 = isHls,
+                        qualityInt = qInt
+                    )
+                )
+            }
+            searchPos = divClose + 6
+        }
+        return result
+    }
+
+    private fun extractUrlTokens(text: String, marker: String): List<String> {
+        val found = ArrayList<String>()
+        val normalized = decodeHtmlEntities(text)
+        val lowerMarker = marker.lowercase()
+        var idx = 0
+        while (idx < normalized.length) {
+            val foundIdx = normalized.lowercase().indexOf(lowerMarker, idx)
+            if (foundIdx < 0) break
+            var start = foundIdx
+            while (start > 0) {
+                val prev4 = if (start >= 4) normalized.substring(start - 4, start) else ""
+                val prev5 = if (start >= 5) normalized.substring(start - 5, start) else ""
+                if (prev4 == "http" || prev5 == "https") {
+                    start = if (prev5 == "https") start - 5 else start - 4
+                    break
+                }
+                start--
+            }
+            if (start >= 0 && (normalized.startsWith("http://", start) || normalized.startsWith("https://", start))) {
+                var end = foundIdx + marker.length
+                while (end < normalized.length) {
+                    val ch = normalized[end]
+                    if (ch.isWhitespace() || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == '\\') {
+                        break
+                    }
+                    end++
+                }
+                val candidate = normalized.substring(start, end).trimEnd(',', ';')
+                if (candidate.startsWith("http") && !found.contains(candidate)) {
+                    found.add(candidate)
+                }
+            }
+            idx = foundIdx + marker.length
+        }
+        return found
+    }
+
+    private fun extractIframeSrcs(html: String): List<String> {
+        val found = ArrayList<String>()
+        val normalized = decodeHtmlEntities(html)
+        var pos = 0
+        while (pos < normalized.length) {
+            val iframeIdx = normalized.lowercase().indexOf("<iframe", pos)
+            if (iframeIdx < 0) break
+            val tagEnd = normalized.indexOf('>', iframeIdx)
+            if (tagEnd < 0) break
+            val tagStr = normalized.substring(iframeIdx, tagEnd + 1)
+            val rawSrc = (extractAttr(tagStr, "src") ?: extractAttr(tagStr, "data-src"))?.trim()
+            val fullSrc = validUrl(rawSrc)
+                ?: if (rawSrc?.startsWith("/") == true) "$serverBase$rawSrc" else null
+            if (fullSrc != null && !found.contains(fullSrc)) {
+                found.add(fullSrc)
+            }
+            pos = tagEnd + 1
+        }
+        return found
+    }
+
+    private fun resolveRid(entry: MediaEntry?, isMovie: Boolean, seasonNum: Int, epNum: Int): String? {
+        if (entry == null) return null
+        if (isMovie) return entry.movieRid
+        val sObj = entry.seasonsObj?.optJSONObject(seasonNum.toString())
+            ?: entry.seasonsObj?.optJSONObject(seasonNum.toString().padStart(2, '0'))
+        val rawRid = sObj?.optJSONObject("rid")?.optString(epNum.toString())
+        return cleanText(rawRid)
+    }
+
+    private fun collectDownloadUrls(
+        itemKey: String,
+        isMovie: Boolean,
+        seasonNum: Int,
+        epNum: Int,
+        tmdbId: String?
+    ): List<String> {
+        val urls = ArrayList<String>()
+        val encKey = URLEncoder.encode(itemKey, "UTF-8")
+        if (isMovie) {
+            urls.add("$serverBase/download/$encKey")
+            urls.add("$serverBase/stream/$encKey")
+        } else {
+            val encEp = URLEncoder.encode("$seasonNum-$epNum", "UTF-8")
+            urls.add("$serverBase/download/$encKey/$encEp")
+            urls.add("$serverBase/stream/$encKey/$encEp")
+        }
+        if (!tmdbId.isNullOrBlank()) {
+            val encTmdb = URLEncoder.encode(tmdbId, "UTF-8")
+            if (isMovie) {
+                urls.add("$serverBase/download/$encTmdb")
+                urls.add("$serverBase/stream/$encTmdb")
+            } else {
+                val encEp = URLEncoder.encode("$seasonNum-$epNum", "UTF-8")
+                urls.add("$serverBase/download/$encTmdb/$encEp")
+                urls.add("$serverBase/stream/$encTmdb/$encEp")
+            }
+        }
+        return urls
+    }
+
+    private fun collectPlayerCandidates(
+        isMovie: Boolean,
+        seasonNum: Int,
+        epNum: Int,
+        tmdbId: String?,
+        rid: String?
+    ): List<Pair<String, String>> {
+        val candidates = ArrayList<Pair<String, String>>()
+        if (!rid.isNullOrBlank()) {
+            val encRid = URLEncoder.encode(rid, "UTF-8")
+            candidates.add("Prime" to "$serverBase/Player/p1.php?rid=$encRid")
+            candidates.add("Ultra" to "$serverBase/Player/p2.php?rid=$encRid")
+            candidates.add("Max" to "$serverBase/Player/p3.php?rid=$encRid")
+        }
+        if (!tmdbId.isNullOrBlank()) {
+            val encTmdb = URLEncoder.encode(tmdbId, "UTF-8")
+            if (isMovie) {
+                candidates.add("Primary" to "${primaryEmbedBase}?tmdbId=$encTmdb")
+                candidates.add("Blakite Embed" to "$serverBase/embed/$encTmdb")
+            } else {
+                val encEp = URLEncoder.encode("$seasonNum-$epNum", "UTF-8")
+                candidates.add("Primary" to "${primaryEmbedBase}?tmdbId=$encTmdb&id=$encEp")
+                candidates.add("Blakite Embed" to "$serverBase/embed/$encTmdb/$encEp")
+            }
+        }
+        return candidates
+    }
+
+    private fun originOf(url: String): String {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) return serverBase
+        val hostStart = schemeEnd + 3
+        val slashIdx = url.indexOf('/', hostStart)
+        return if (slashIdx > hostStart) url.substring(0, slashIdx) else url
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val parts = data.split(":")
+        val itemKey = parts.getOrNull(0)?.trim() ?: return false
+        val itemType = parts.getOrNull(1)?.trim() ?: "Series"
+        val seasonNum = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: 1
+        val epNum = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: 1
+        val isMovie = itemType.equals("Movie", ignoreCase = true)
+
+        val all = try {
+            fetchCatalog()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val entry = all.firstOrNull { it.key == itemKey }
+        val tmdbId = entry?.tmdbId
+        val rid = resolveRid(entry, isMovie, seasonNum, epNum)
+
+        var foundAny = false
+        val seenUrls = HashSet<String>()
+        val watchRef = "$mainUrl/2026/12/streaming.html?type=$itemType&id=$itemKey&s=$seasonNum&episode=$epNum"
+
+        val downloadUrls = collectDownloadUrls(itemKey, isMovie, seasonNum, epNum, tmdbId)
+        for (dlPageUrl in downloadUrls) {
+            if (!seenUrls.add(dlPageUrl)) continue
+            try {
+                val dlHtml = app.get(dlPageUrl, referer = watchRef).text
+                val qStreams = extractQualityButtons(dlHtml)
+                for (qs in qStreams) {
+                    if (!seenUrls.add(qs.url)) continue
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name - ${qs.label}",
+                            url = qs.url,
+                            type = if (qs.isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        ) {
+                            this.quality = qs.qualityInt
+                            this.referer = dlPageUrl
+                            this.headers = mapOf(
+                                "Referer" to dlPageUrl,
+                                "Origin" to originOf(dlPageUrl)
+                            )
+                        }
+                    )
+                    foundAny = true
+                }
+
+                val hlsTokens = (extractUrlTokens(dlHtml, "chunklist.m3u8") + extractUrlTokens(dlHtml, ".m3u8")).distinct()
+                for (mUrl in hlsTokens) {
+                    if (!seenUrls.add(mUrl)) continue
+                    val (qLabel, qInt) = detectQualityAndLabelFromUrl(mUrl)
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name ($qLabel)",
+                            url = mUrl,
+                            type = ExtractorLinkType.M3U8
+                        ) {
+                            this.quality = qInt
+                            this.referer = dlPageUrl
+                            this.headers = mapOf(
+                                "Referer" to dlPageUrl,
+                                "Origin" to originOf(dlPageUrl)
+                            )
+                        }
+                    )
+                    foundAny = true
+                }
+
+                for (mp4Url in extractUrlTokens(dlHtml, ".mp4")) {
+                    if (!seenUrls.add(mp4Url)) continue
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name (MP4)",
+                            url = mp4Url,
+                            type = ExtractorLinkType.VIDEO
+                        ) {
+                            this.quality = Qualities.Unknown.value
+                            this.referer = dlPageUrl
+                            this.headers = mapOf(
+                                "Referer" to dlPageUrl,
+                                "Origin" to originOf(dlPageUrl)
+                            )
+                        }
+                    )
+                    foundAny = true
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val candidates = collectPlayerCandidates(isMovie, seasonNum, epNum, tmdbId, rid)
+        for (cand in candidates) {
+            val label = cand.first
+            val targetUrl = cand.second
+            if (!seenUrls.add(targetUrl)) continue
+            try {
+                val resp = app.get(targetUrl, referer = watchRef)
+                val htmlText = resp.text
+                var directEmitted = false
+
+                val playerHls = (extractUrlTokens(htmlText, "chunklist.m3u8") + extractUrlTokens(htmlText, ".m3u8")).distinct()
+                for (mUrl in playerHls) {
+                    if (seenUrls.add(mUrl)) {
+                        val (qLabel, qInt) = detectQualityAndLabelFromUrl(mUrl, "$label HLS")
+                        callback.invoke(
+                            newExtractorLink(
+                                source = name,
+                                name = "$label ($qLabel)",
+                                url = mUrl,
+                                type = ExtractorLinkType.M3U8
+                            ) {
+                                this.quality = qInt
+                                this.referer = targetUrl
+                                this.headers = mapOf(
+                                    "Referer" to targetUrl,
+                                    "Origin" to originOf(targetUrl)
+                                )
+                            }
+                        )
+                        directEmitted = true
+                        foundAny = true
+                    }
+                }
+
+                for (mp4Url in extractUrlTokens(htmlText, ".mp4")) {
+                    if (seenUrls.add(mp4Url)) {
+                        callback.invoke(
+                            newExtractorLink(
+                                source = name,
+                                name = "$label (MP4)",
+                                url = mp4Url,
+                                type = ExtractorLinkType.VIDEO
+                            ) {
+                                this.quality = Qualities.Unknown.value
+                                this.referer = targetUrl
+                                this.headers = mapOf(
+                                    "Referer" to targetUrl,
+                                    "Origin" to originOf(targetUrl)
+                                )
+                            }
+                        )
+                        directEmitted = true
+                        foundAny = true
+                    }
+                }
+
+                for (iframeUrl in extractIframeSrcs(htmlText)) {
+                    if (!seenUrls.add(iframeUrl)) continue
+                    val ok = loadExtractor(iframeUrl, targetUrl, subtitleCallback, callback)
+                    if (ok) {
+                        directEmitted = true
+                        foundAny = true
+                    }
+                }
+
+                if (!directEmitted) {
+                    val ok = loadExtractor(targetUrl, watchRef, subtitleCallback, callback)
+                    if (ok) foundAny = true
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        return foundAny
+    }
+}
