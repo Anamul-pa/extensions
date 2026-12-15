@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.utils.*
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 class ShikaiProvider : MainAPI() {
@@ -13,7 +14,7 @@ class ShikaiProvider : MainAPI() {
     override val hasMainPage = true
     override var lang = "en"
     override val hasQuickSearch = false
-    override val supportedTypes = setOf(TvType.Anime, TvType.Movie)
+    override val supportedTypes = setOf(TvType.Anime, TvType.TvSeries, TvType.Movie)
 
     private val apiBase = "https://api.shikai.biz"
     private val aniListUrl = "https://graphql.anilist.co"
@@ -60,14 +61,23 @@ class ShikaiProvider : MainAPI() {
         return "Unknown Anime"
     }
 
+    private fun isValidHttpUrl(value: String?): Boolean {
+        val v = value?.trim() ?: return false
+        return v.isNotEmpty() && v != "null" && v.startsWith("http")
+    }
+
     private fun pickCover(mediaObj: JSONObject): String? {
-        val banner = mediaObj.optString("bannerImage").trim()
         val coverObj = mediaObj.optJSONObject("coverImage")
-        val extra = coverObj?.optString("extraLarge")?.trim() ?: ""
-        val large = coverObj?.optString("large")?.trim() ?: ""
-        val med = coverObj?.optString("medium")?.trim() ?: ""
-        return listOf(extra, large, med, banner)
-            .firstOrNull { it.isNotEmpty() && it != "null" && it.startsWith("http") }
+        val candidates = listOf(
+            coverObj?.optString("extraLarge"),
+            coverObj?.optString("large"),
+            coverObj?.optString("medium"),
+            mediaObj.optString("bannerImage")
+        )
+        for (item in candidates) {
+            if (isValidHttpUrl(item)) return item?.trim()
+        }
+        return null
     }
 
     private fun toSearchResponse(mediaObj: JSONObject): SearchResponse? {
@@ -76,7 +86,7 @@ class ShikaiProvider : MainAPI() {
         val title = pickTitle(mediaObj.optJSONObject("title"))
         val poster = pickCover(mediaObj)
         val format = mediaObj.optString("format").uppercase()
-        val url = "$mainUrl/?watch=$id&ep=1" + if (format == "MOVIE") "&type=movie" else ""
+        val url = "$mainUrl/?watch=$id&ep=1"
         return if (format == "MOVIE") {
             newMovieSearchResponse(title, url, TvType.Movie) {
                 posterUrl = poster
@@ -117,7 +127,9 @@ class ShikaiProvider : MainAPI() {
         val variables = JSONObject().apply {
             put("page", page)
             put("perPage", 24)
-            if (!isMovie) put("sort", JSONArray().put(request.data))
+            if (!isMovie) {
+                put("sort", JSONArray().put(request.data))
+            }
         }
 
         val headers = mapOf(
@@ -125,6 +137,7 @@ class ShikaiProvider : MainAPI() {
             "Accept" to "application/json",
             "Referer" to "$mainUrl/"
         )
+
         val body = JSONObject().apply {
             put("query", query)
             put("variables", variables)
@@ -141,6 +154,7 @@ class ShikaiProvider : MainAPI() {
             val item = mediaArr.optJSONObject(i) ?: continue
             toSearchResponse(item)?.let { list.add(it) }
         }
+
         return newHomePageResponse(request.name, list, hasNext)
     }
 
@@ -163,11 +177,13 @@ class ShikaiProvider : MainAPI() {
             put("page", 1)
             put("perPage", 24)
         }
+
         val headers = mapOf(
             "Content-Type" to "application/json",
             "Accept" to "application/json",
             "Referer" to "$mainUrl/"
         )
+
         val body = JSONObject().apply {
             put("query", gqlQuery)
             put("variables", variables)
@@ -197,7 +213,6 @@ class ShikaiProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val animeId = extractAnimeId(url) ?: return null
-        val requestedAsMovie = Regex("[?&]type=movie(?:&|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)
 
         val gqlQuery = """
             query (${'$'}id: Int) {
@@ -206,12 +221,17 @@ class ShikaiProvider : MainAPI() {
               }
             }
         """.trimIndent()
-        val variables = JSONObject().apply { put("id", animeId) }
+
+        val variables = JSONObject().apply {
+            put("id", animeId)
+        }
+
         val headers = mapOf(
             "Content-Type" to "application/json",
             "Accept" to "application/json",
             "Referer" to "$mainUrl/"
         )
+
         val body = JSONObject().apply {
             put("query", gqlQuery)
             put("variables", variables)
@@ -233,7 +253,7 @@ class ShikaiProvider : MainAPI() {
                 title = pickTitle(mediaObj.optJSONObject("title"))
                 poster = pickCover(mediaObj)
                 val rawBanner = mediaObj.optString("bannerImage").trim()
-                backdrop = if (rawBanner.isNotEmpty() && rawBanner != "null") rawBanner else poster
+                backdrop = if (isValidHttpUrl(rawBanner)) rawBanner else poster
                 val rawDesc = mediaObj.optString("description").trim()
                 if (rawDesc.isNotEmpty() && rawDesc != "null") {
                     plot = rawDesc.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
@@ -246,23 +266,12 @@ class ShikaiProvider : MainAPI() {
                 val genresArr = mediaObj.optJSONArray("genres")
                 if (genresArr != null) {
                     for (i in 0 until genresArr.length()) {
-                        val genre = genresArr.optString(i).trim()
-                        if (genre.isNotEmpty() && !tags.contains(genre)) tags.add(genre)
+                        val g = genresArr.optString(i).trim()
+                        if (g.isNotEmpty() && !tags.contains(g)) tags.add(g)
                     }
                 }
             }
         } catch (_: Exception) {
-        }
-
-        // Movies use a MovieLoadResponse and pass one playable item to loadLinks.
-        if (requestedAsMovie || format == "MOVIE") {
-            return newMovieLoadResponse(title, url, TvType.Movie, dataUrl = "$animeId:1") {
-                posterUrl = poster
-                backgroundPosterUrl = backdrop
-                this.plot = plot
-                this.year = year
-                this.tags = tags
-            }
         }
 
         val episodes = ArrayList<Episode>()
@@ -275,32 +284,35 @@ class ShikaiProvider : MainAPI() {
                 for (i in 0 until epArr.length()) {
                     val epObj = epArr.optJSONObject(i) ?: continue
                     val epNum = epObj.optInt("number", i + 1)
-                    val epTitle = epObj.optString("title").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" } ?: "Episode $epNum"
-                    val epImg = epObj.optString("image").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" && it.startsWith("http") } ?: poster
-                    val epDesc = epObj.optString("description").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" }
-                    episodes.add(newEpisode("$animeId:$epNum") {
-                        name = epTitle
-                        season = 1
-                        episode = epNum
-                        posterUrl = epImg
-                        description = epDesc
-                    })
+                    val epTitle = epObj.optString("title").trim().takeIf { it.isNotEmpty() && it != "null" }
+                        ?: "Episode $epNum"
+                    val epImg = epObj.optString("image").trim().takeIf { isValidHttpUrl(it) } ?: poster
+                    val epDesc = epObj.optString("description").trim().takeIf { it.isNotEmpty() && it != "null" }
+                    episodes.add(
+                        newEpisode("$animeId:$epNum") {
+                            name = epTitle
+                            season = 1
+                            episode = epNum
+                            posterUrl = epImg
+                            description = epDesc
+                        }
+                    )
                 }
             }
         } catch (_: Exception) {
         }
 
         if (episodes.isEmpty()) {
-            for (epNum in 1..totalEpCount.coerceAtLeast(1)) {
-                episodes.add(newEpisode("$animeId:$epNum") {
-                    name = "Episode $epNum"
-                    season = 1
-                    episode = epNum
-                    posterUrl = poster
-                })
+            val countToBuild = if (format == "MOVIE") 1 else totalEpCount.coerceAtLeast(1)
+            for (epNum in 1..countToBuild) {
+                episodes.add(
+                    newEpisode("$animeId:$epNum") {
+                        name = "Episode $epNum"
+                        season = 1
+                        episode = epNum
+                        posterUrl = poster
+                    }
+                )
             }
         } else {
             episodes.sortBy { it.episode ?: Int.MAX_VALUE }
@@ -324,6 +336,163 @@ class ShikaiProvider : MainAPI() {
         return "$apiBase/$trimmed"
     }
 
+    private fun unpackEval(html: String): String {
+        val startIdx = html.indexOf("eval(function(p,a,c,k,e,d)")
+        if (startIdx < 0) return html
+        val snippet = html.substring(startIdx).take(12000)
+        val splitMarker = "'.split('|')"
+        val splitPos = snippet.indexOf(splitMarker)
+        if (splitPos < 0) return html
+
+        val afterSplit = snippet.substring(splitPos + splitMarker.length)
+        val argsMatch = Regex("""^\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*\{\s*\}\s*\)""").find(afterSplit)
+            ?: return html
+
+        val beforeSplit = snippet.substring(0, splitPos)
+        val headerMatch = Regex(
+            """eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*d\s*\)\s*\{.*?\}\s*\(\s*'"""
+        ).find(beforeSplit) ?: return html
+
+        val payloadStart = headerMatch.range.last + 1
+        val tailPattern = Regex("""'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(.*)$""", RegexOption.DOT_MATCHES_ALL)
+        val bodyPart = beforeSplit.substring(payloadStart)
+        val tailMatch = tailPattern.find(bodyPart) ?: return html
+
+        var payload = bodyPart.substring(0, tailMatch.range.first)
+            .replace("\\'", "'")
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+        val radix = tailMatch.groupValues[1].toIntOrNull() ?: argsMatch.groupValues[1].toIntOrNull() ?: 62
+        val count = tailMatch.groupValues[2].toIntOrNull() ?: argsMatch.groupValues[2].toIntOrNull() ?: return html
+        val syms = tailMatch.groupValues[3].split("|")
+
+        fun encodeIndex(num: Int): String {
+            val prefix = if (num < radix) "" else encodeIndex(num / radix)
+            val rem = num % radix
+            val ch = if (rem > 35) (rem + 29).toChar().toString() else rem.toString(36)
+            return prefix + ch
+        }
+
+        for (i in count - 1 downTo 0) {
+            val sym = syms.getOrNull(i)
+            if (!sym.isNullOrEmpty()) {
+                val token = encodeIndex(i)
+                payload = payload.replace(Regex("\\b${Regex.escape(token)}\\b"), Regex.escapeReplacement(sym))
+            }
+        }
+        return "$html\n$payload"
+    }
+
+    private fun extractMediaUrlsFromText(text: String): List<String> {
+        val found = LinkedHashSet<String>()
+        val unescaped = text
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+
+        Regex("""https?://[^\s"'<>\\)]+\.m3u8[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped)
+            .forEach { found.add(it.value.trimEnd(',', ';')) }
+
+        Regex("""https?://[^\s"'<>\\)]+\.mp4[^\s"'<>\\)]*""", RegexOption.IGNORE_CASE)
+            .findAll(unescaped)
+            .forEach { found.add(it.value.trimEnd(',', ';')) }
+
+        return found.toList()
+    }
+
+    private fun extractSubtitlesFromPlayerJs(html: String): List<Pair<String, String>> {
+        val subs = ArrayList<Pair<String, String>>()
+        val subVarRegex = Regex("var\\s+playerjsSubtitle\\s*=\\s*\"([^\"]+)\"")
+        val subVarMatch = subVarRegex.find(html)
+        if (subVarMatch != null) {
+            subVarMatch.groupValues[1].split(",").forEach { entry ->
+                val item = entry.trim()
+                val labelMatch = Regex("^\\[([^\\]]+)\\](.+)$").find(item)
+                if (labelMatch != null) {
+                    val lbl = labelMatch.groupValues[1].trim()
+                    val u = labelMatch.groupValues[2].trim()
+                    if (u.startsWith("http")) subs.add(lbl to u)
+                }
+            }
+        }
+        return subs
+    }
+
+    private suspend fun emitStreamLink(
+        label: String,
+        candidateUrl: String,
+        refererUrl: String,
+        seenStreams: HashSet<String>,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val cleanUrl = candidateUrl.trim()
+        if (cleanUrl.isEmpty() || cleanUrl == "null") return false
+
+        val isDirectMedia = cleanUrl.contains(".m3u8", ignoreCase = true) ||
+            cleanUrl.contains(".mp4", ignoreCase = true)
+
+        if (isDirectMedia) {
+            if (!seenStreams.add(cleanUrl)) return true
+            val isM3u8 = cleanUrl.contains(".m3u8", ignoreCase = true)
+            val streamRef = when {
+                cleanUrl.contains("flixcloud.cc", ignoreCase = true) -> "https://flixcloud.cc/"
+                cleanUrl.contains("ravok.buzz", ignoreCase = true) -> "https://ravok.buzz/"
+                cleanUrl.contains("yumezone.live", ignoreCase = true) -> "https://yumezone.live/"
+                else -> refererUrl
+            }
+            callback.invoke(
+                newExtractorLink(
+                    source = name,
+                    name = "$label (${if (isM3u8) "HLS" else "MP4"})",
+                    url = cleanUrl,
+                    type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                ) {
+                    this.quality = Qualities.Unknown.value
+                    this.referer = streamRef
+                    this.headers = mapOf(
+                        "Origin" to streamRef.trimEnd('/'),
+                        "Referer" to streamRef
+                    )
+                }
+            )
+            return true
+        }
+
+        if (cleanUrl.contains("ravok.buzz", ignoreCase = true) || cleanUrl.contains("yumezone.live", ignoreCase = true)) {
+            if (!seenStreams.add("page:$cleanUrl")) return false
+            try {
+                val pageResp = app.get(
+                    cleanUrl,
+                    headers = mapOf(
+                        "Referer" to refererUrl,
+                        "Origin" to refererUrl.trimEnd('/')
+                    )
+                )
+                val expanded = unpackEval(pageResp.text)
+                extractSubtitlesFromPlayerJs(expanded).forEach { (lbl, subU) ->
+                    subtitleCallback.invoke(newSubtitleFile(lang = lbl, url = subU))
+                }
+                val mediaUrls = extractMediaUrlsFromText(expanded)
+                var emitted = false
+                for (mUrl in mediaUrls) {
+                    if (emitStreamLink(label, mUrl, cleanUrl, seenStreams, subtitleCallback, callback)) {
+                        emitted = true
+                    }
+                }
+                if (emitted) return true
+            } catch (_: Exception) {
+            }
+        }
+
+        if (!seenStreams.add("ext:$cleanUrl")) return false
+        return try {
+            loadExtractor(cleanUrl, refererUrl, subtitleCallback, callback)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -333,7 +502,6 @@ class ShikaiProvider : MainAPI() {
         val parts = data.split(":")
         val animeId = parts.getOrNull(0)?.trim()?.toIntOrNull()
             ?: extractAnimeId(data)
-            ?: return false
         val epNum = parts.getOrNull(1)?.trim()?.toIntOrNull()
             ?: Regex("[?&]ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: 1
@@ -341,70 +509,91 @@ class ShikaiProvider : MainAPI() {
         var foundAny = false
         val seenStreams = HashSet<String>()
         val seenSubs = HashSet<String>()
-        val reqHeaders = mapOf(
-            "Accept" to "*/*",
-            "Origin" to mainUrl,
-            "Referer" to "$mainUrl/?watch=$animeId&ep=$epNum"
-        )
 
-        for (audio in audioModes) {
-            for (providerName in providers) {
-                try {
-                    val encodedProvider = URLEncoder.encode(providerName, "UTF-8")
-                    val directUrl = "$apiBase/api/stream/direct?animeId=$animeId&episode=$epNum&provider=$encodedProvider&audio=$audio"
-                    val resText = app.get(directUrl, headers = reqHeaders).text
-                    val json = JSONObject(resText)
-                    if (!json.optBoolean("success", false)) continue
+        if (animeId != null && animeId > 0) {
+            val reqHeaders = mapOf(
+                "Accept" to "*/*",
+                "Origin" to mainUrl,
+                "Referer" to "$mainUrl/?watch=$animeId&ep=$epNum"
+            )
 
-                    val actualProvider = json.optString("provider").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" } ?: providerName
-                    val streamUrl = json.optString("streamUrl").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" }
-                    val embedUrl = json.optString("embedUrl").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" }
+            for (audio in audioModes) {
+                for (providerName in providers) {
+                    try {
+                        val encodedProvider = URLEncoder.encode(providerName, "UTF-8")
+                        val directUrl = "$apiBase/api/stream/direct?animeId=$animeId&episode=$epNum&provider=$encodedProvider&audio=$audio"
+                        val resText = app.get(directUrl, headers = reqHeaders).text
+                        val json = JSONObject(resText)
+                        if (!json.optBoolean("success", false)) continue
 
-                    val subArr = json.optJSONArray("subtitles")
-                    if (subArr != null) {
-                        for (i in 0 until subArr.length()) {
-                            val subObj = subArr.optJSONObject(i) ?: continue
-                            val subUrlCandidate = resolveSubtitleUrl(subObj.optString("url"))
-                                ?: resolveSubtitleUrl(subObj.optString("rawUrl")) ?: continue
-                            if (seenSubs.add(subUrlCandidate)) {
-                                val langLabel = subObj.optString("label").trim()
-                                    .takeIf { it.isNotEmpty() && it != "null" }
-                                    ?: subObj.optString("language").trim()
-                                        .takeIf { it.isNotEmpty() && it != "null" } ?: "Subtitles"
-                                subtitleCallback.invoke(newSubtitleFile(
-                                    lang = "$langLabel (${audio.uppercase()})",
-                                    url = subUrlCandidate
-                                ))
+                        val actualProvider = json.optString("provider").trim()
+                            .takeIf { it.isNotEmpty() && it != "null" }
+                            ?: providerName
+                        val streamUrl = json.optString("streamUrl").trim()
+                            .takeIf { it.isNotEmpty() && it != "null" }
+                        val embedUrl = json.optString("embedUrl").trim()
+                            .takeIf { it.isNotEmpty() && it != "null" }
+
+                        val subArr = json.optJSONArray("subtitles")
+                        if (subArr != null) {
+                            for (i in 0 until subArr.length()) {
+                                val subObj = subArr.optJSONObject(i) ?: continue
+                                val subUrlCandidate = resolveSubtitleUrl(subObj.optString("url"))
+                                    ?: resolveSubtitleUrl(subObj.optString("rawUrl"))
+                                    ?: continue
+                                if (seenSubs.add(subUrlCandidate)) {
+                                    val decodedQueryUrl = Regex("[?&]url=([^&]+)")
+                                        .find(subUrlCandidate)?.groupValues?.getOrNull(1)
+                                        ?.let {
+                                            try {
+                                                URLDecoder.decode(it, "UTF-8")
+                                            } catch (_: Exception) {
+                                                null
+                                            }
+                                        }
+                                    val finalSubUrl = if (!decodedQueryUrl.isNullOrBlank() && decodedQueryUrl.startsWith("http")) {
+                                        decodedQueryUrl
+                                    } else {
+                                        subUrlCandidate
+                                    }
+                                    val langLabel = subObj.optString("label").trim()
+                                        .takeIf { it.isNotEmpty() && it != "null" }
+                                        ?: subObj.optString("language").trim()
+                                            .takeIf { it.isNotEmpty() && it != "null" }
+                                        ?: "Subtitles"
+                                    subtitleCallback.invoke(
+                                        newSubtitleFile(
+                                            lang = "$langLabel (${audio.uppercase()})",
+                                            url = finalSubUrl
+                                        )
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    if (streamUrl != null && seenStreams.add(streamUrl)) {
-                        val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
-                        val streamReferer = if (streamUrl.contains("flixcloud.cc", ignoreCase = true)) {
-                            "https://flixcloud.cc/"
-                        } else "$mainUrl/"
-                        callback.invoke(newExtractorLink(
-                            source = name,
-                            name = "$actualProvider (${audio.uppercase()})",
-                            url = streamUrl,
-                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                        ) {
-                            this.quality = Qualities.Unknown.value
-                            this.referer = streamReferer
-                            this.headers = mapOf("Origin" to streamReferer.trimEnd('/'))
-                        })
-                        foundAny = true
-                    } else if (embedUrl != null && seenStreams.add(embedUrl)) {
-                        if (loadExtractor(embedUrl, "$mainUrl/", subtitleCallback, callback)) foundAny = true
+                        val linkLabel = "$actualProvider (${audio.uppercase()})"
+                        if (streamUrl != null) {
+                            if (emitStreamLink(linkLabel, streamUrl, "$mainUrl/?watch=$animeId&ep=$epNum", seenStreams, subtitleCallback, callback)) {
+                                foundAny = true
+                            }
+                        }
+                        if (embedUrl != null) {
+                            if (emitStreamLink(linkLabel, embedUrl, "$mainUrl/?watch=$animeId&ep=$epNum", seenStreams, subtitleCallback, callback)) {
+                                foundAny = true
+                            }
+                        }
+                    } catch (_: Exception) {
                     }
-                } catch (_: Exception) {
                 }
             }
         }
+
+        if (!foundAny && data.startsWith("http", ignoreCase = true)) {
+            if (emitStreamLink(name, data, "$mainUrl/", seenStreams, subtitleCallback, callback)) {
+                foundAny = true
+            }
+        }
+
         return foundAny
     }
 }
