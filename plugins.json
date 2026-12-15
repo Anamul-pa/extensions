@@ -26,5 +26,19 @@
     "description": "MovieLinkBD Movies and TV Series Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MovieLinkBdProvider.cs3",
     "name": "MovieLinkBdProvider"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 26444,
+    "status": 1,
+    "language": "en",
+    "authors": ["Anamul"],
+    "tvTypes": ["Anime", "Movie"],
+    "version": 1,
+    "internalName": "ShikaiProvider",
+    "description": "Shikai Anime and Anime Movies Provider",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/ShikaiProvider.cs3",
+    "name": "Shikai"
   }
 ]
