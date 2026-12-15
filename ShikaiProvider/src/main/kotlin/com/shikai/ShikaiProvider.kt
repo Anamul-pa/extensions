@@ -92,8 +92,8 @@ class ShikaiProvider : MainAPI() {
         val isMovie = request.data == "MOVIE"
         val query = if (isMovie) {
             """
-            query ($page: Int, $perPage: Int) {
-              Page(page: $page, perPage: $perPage) {
+            query (${'$'}page: Int, ${'$'}perPage: Int) {
+              Page(page: ${'$'}page, perPage: ${'$'}perPage) {
                 pageInfo { hasNextPage }
                 media(type: ANIME, format: MOVIE, sort: [POPULARITY_DESC, SCORE_DESC], isAdult: false) {
                   $mediaFields
@@ -103,10 +103,10 @@ class ShikaiProvider : MainAPI() {
             """.trimIndent()
         } else {
             """
-            query ($page: Int, $perPage: Int, $sort: [MediaSort]) {
-              Page(page: $page, perPage: $perPage) {
+            query (${'$'}page: Int, ${'$'}perPage: Int, ${'$'}sort: [MediaSort]) {
+              Page(page: ${'$'}page, perPage: ${'$'}perPage) {
                 pageInfo { hasNextPage }
-                media(type: ANIME, sort: $sort, isAdult: false) {
+                media(type: ANIME, sort: ${'$'}sort, isAdult: false) {
                   $mediaFields
                 }
               }
@@ -149,9 +149,9 @@ class ShikaiProvider : MainAPI() {
         if (trimmed.isEmpty()) return emptyList()
 
         val gqlQuery = """
-            query ($search: String, $page: Int, $perPage: Int) {
-              Page(page: $page, perPage: $perPage) {
-                media(search: $search, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
+            query (${'$'}search: String, ${'$'}page: Int, ${'$'}perPage: Int) {
+              Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+                media(search: ${'$'}search, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
                   $mediaFields
                 }
               }
@@ -200,8 +200,8 @@ class ShikaiProvider : MainAPI() {
         val requestedAsMovie = Regex("[?&]type=movie(?:&|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)
 
         val gqlQuery = """
-            query ($id: Int) {
-              Media(id: $id, type: ANIME) {
+            query (${'$'}id: Int) {
+              Media(id: ${'$'}id, type: ANIME) {
                 $mediaFields
               }
             }
