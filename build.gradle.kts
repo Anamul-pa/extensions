@@ -139,9 +139,11 @@ dependencies {
 
 val implementation by configurations
 
+val cloudstream by configurations
 
+// CloudStream API dependency
 
-implementation("com.github.recloudstream.cloudstream:library:-SNAPSHOT")
+cloudstream("com.lagradost:cloudstream3:pre-release")
 
 
 
