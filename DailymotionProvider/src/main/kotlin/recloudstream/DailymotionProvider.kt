@@ -1,115 +1,190 @@
-package recloudstream
+package com.blakite
 
-import com.fasterxml.jackson.annotation.JsonProperty
-import com.lagradost.cloudstream3.HomePageList
-import com.lagradost.cloudstream3.HomePageResponse
-import com.lagradost.cloudstream3.LoadResponse
-import com.lagradost.cloudstream3.MainAPI
-import com.lagradost.cloudstream3.MainPageRequest
-import com.lagradost.cloudstream3.SearchResponse
-import com.lagradost.cloudstream3.SearchResponseList
-import com.lagradost.cloudstream3.SubtitleFile
-import com.lagradost.cloudstream3.TvType
-import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.newHomePageResponse
-import com.lagradost.cloudstream3.newMovieLoadResponse
-import com.lagradost.cloudstream3.newMovieSearchResponse
-import com.lagradost.cloudstream3.toNewSearchResponseList
-import com.lagradost.cloudstream3.utils.AppUtils.tryParseJson
-import com.lagradost.cloudstream3.utils.ExtractorLink
-import com.lagradost.cloudstream3.utils.StringUtils.encodeUri
-import com.lagradost.cloudstream3.utils.loadExtractor
+import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
 
-class DailymotionProvider : MainAPI() {
-
-    data class VideoSearchResponse(
-        @JsonProperty("list") val list: List<VideoItem>
-    )
-
-    data class VideoItem(
-        @JsonProperty("id") val id: String,
-        @JsonProperty("title") val title: String,
-        @JsonProperty("thumbnail_360_url") val thumbnail360Url: String
-    )
-
-    data class VideoDetailResponse(
-        @JsonProperty("id") val id: String,
-        @JsonProperty("title") val title: String,
-        @JsonProperty("description") val description: String,
-        @JsonProperty("thumbnail_720_url") val thumbnail720Url: String
-    )
-
-    override var mainUrl = "https://api.dailymotion.com"
-    override var name = "Dailymotion"
-    override val supportedTypes = setOf(TvType.Others)
-
-    override var lang = "en"
-
+class BlakiteProvider : MainAPI() {
+    override var mainUrl = "https://www.blakiteanime.buzz"
+    override var name = "Blakite Anime"
     override val hasMainPage = true
+    override var lang = "hi"
+    override val hasQuickSearch = false
+    override val supportedTypes = setOf(TvType.Anime, TvType.TvSeries, TvType.Movie)
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val response = app.get("$mainUrl/videos?fields=id,title,thumbnail_360_url&limit=26&page=$page").text
-        val popular = tryParseJson<VideoSearchResponse>(response)?.list ?: emptyList()
+    private val apiUrl = "https://blakiteapi.xyz/api/getAllAnime.php"
+    private val serverBase = "https://blakiteapi.xyz"
+    private val primaryEmbedBase = "https://iframe985413457.blogspot.com/"
 
-        return newHomePageResponse(
-            listOf(
-                HomePageList(
-                    "Popular",
-                    popular.map { it.toSearchResponse(this) },
-                    true
-                ),
-            )
-        )
+    override val mainPage = mainPageOf(
+        "all" to "Recently Updated",
+        "ongoing" to "Ongoing Anime",
+        "movies" to "Movies Collection",
+        "series" to "Anime Series",
+        "dramas" to "Drama & Live Action"
+    )
+
+    private data class MediaEntry(
+        val key: String,
+        val categoryType: String,
+        val title: String,
+        val poster: String?,
+        val backdrop: String?,
+        val synopsis: String?,
+        val language: String,
+        val status: String,
+        val year: Int?,
+        val ratingDouble: Double?,
+        val genres: List<String>,
+        val tmdbId: String?,
+        val movieRid: String?,
+        val seasonsObj: JSONObject?,
+        val sortTime: Long
+    )
+
+    private fun cleanText(raw: String?): String? {
+        if (raw == null) return null
+        val t = raw.trim()
+        if (t.isEmpty() || t.equals("null", ignoreCase = true)) return null
+        return t
     }
 
-    override suspend fun search(query: String, page: Int): SearchResponseList? {
-        val response = app.get("$mainUrl/videos?fields=id,title,thumbnail_360_url&limit=26&page=$page&search=${query.encodeUri()}").text
-        val searchResults = tryParseJson<VideoSearchResponse>(response)?.list
-        return searchResults?.map {
-            it.toSearchResponse(this)
-        }?.toNewSearchResponseList()
+    private fun validUrl(raw: String?): String? {
+        val t = cleanText(raw) ?: return null
+        if (t.startsWith("https://") || t.startsWith("http://")) return t
+        if (t.startsWith("//")) return "https:$t"
+        return null
     }
 
-    override suspend fun load(url: String): LoadResponse? {
-        val videoId = Regex("dailymotion.com/video/([a-zA-Z0-9]+)").find(url)?.groups?.get(1)?.value
-        val response = app.get("$mainUrl/video/$videoId?fields=id,title,description,thumbnail_720_url").text
-        val videoDetail = tryParseJson<VideoDetailResponse>(response) ?: return null
-        return videoDetail.toLoadResponse(this)
-    }
-
-    private fun VideoItem.toSearchResponse(provider: DailymotionProvider): SearchResponse {
-        return provider.newMovieSearchResponse(
-            this.title,
-            "https://www.dailymotion.com/video/${this.id}",
-            TvType.Movie
-        ) {
-            this.posterUrl = thumbnail360Url
+    private fun parseTimestamp(raw: String?): Long {
+        val t = cleanText(raw) ?: return 0L
+        return try {
+            java.time.Instant.parse(t).toEpochMilli()
+        } catch (_: Exception) {
+            try {
+                java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli()
+            } catch (_: Exception) {
+                0L
+            }
         }
     }
 
-    private suspend fun VideoDetailResponse.toLoadResponse(provider: DailymotionProvider): LoadResponse {
-        return provider.newMovieLoadResponse(
-            this.title,
-            "https://www.dailymotion.com/video/${this.id}",
-            TvType.Movie,
-            this.id
-        ) {
-            plot = description
-            posterUrl = thumbnail720Url
-        }
+    private fun extractFourDigitYear(dateStr: String): Int? {
+        val digits = dateStr.filter { it.isDigit() }
+        if (digits.length < 4) return null
+        return digits.take(4).toIntOrNull()
     }
 
-    override suspend fun loadLinks(
-        data: String,
-        isCasting: Boolean,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
-        loadExtractor(
-            "https://www.dailymotion.com/embed/video/$data",
-            subtitleCallback,
-            callback
-        )
-        return true
+    private fun parseGenres(tmdbObj: JSONObject?): List<String> {
+        val genresList = ArrayList<String>()
+        val genresArr: JSONArray? = tmdbObj?.optJSONArray("genres")
+        if (genresArr != null) {
+            for (i in 0 until genresArr.length()) {
+                val gRaw = cleanText(genresArr.optString(i)) ?: continue
+                val parts = gRaw.split("&")
+                for (part in parts) {
+                    val g = part.trim()
+                    if (g.isNotEmpty() && !genresList.contains(g)) {
+                        genresList.add(g)
+                    }
+                }
+            }
+        }
+        return genresList
     }
-}
+
+    private fun computeSortTime(item: JSONObject, seasonsObj: JSONObject?, relDate: String): Long {
+        var best = maxOf(
+            parseTimestamp(item.optString("updatedAt")),
+            parseTimestamp(item.optString("createdAt")),
+            parseTimestamp(relDate)
+        )
+        if (seasonsObj != null) {
+            val sKeys = seasonsObj.keys()
+            while (sKeys.hasNext()) {
+                val sObj = seasonsObj.optJSONObject(sKeys.next()) ?: continue
+                best = maxOf(
+                    best,
+                    parseTimestamp(sObj.optString("updatedAt")),
+                    parseTimestamp(sObj.optString("createdAt"))
+                )
+            }
+        }
+        return best
+    }
+
+    private fun parseAllEntries(rootData: JSONObject): List<MediaEntry> {
+        val result = ArrayList<MediaEntry>()
+        val groups = listOf(
+            "movies" to "Movie",
+            "series" to "Series",
+            "dramas" to "Drama"
+        )
+
+        for (pair in groups) {
+            val objKey = pair.first
+            val typeName = pair.second
+            val mapObj = rootData.optJSONObject(objKey) ?: continue
+            val keys = mapObj.keys()
+            while (keys.hasNext()) {
+                val itemKey = keys.next()
+                val item = mapObj.optJSONObject(itemKey) ?: continue
+
+                val title = cleanText(item.optString("title")) ?: "Unknown"
+                val langStr = cleanText(item.optString("language")) ?: "Sub/Dub"
+                val statusStr = cleanText(item.optString("status"))
+                    ?: if (typeName == "Movie") "Released" else "Ongoing"
+
+                val imgObj = item.optJSONObject("IMAGES")
+                val poster = validUrl(imgObj?.optString("poster"))
+                    ?: validUrl(imgObj?.optString("thumbnail"))
+                    ?: validUrl(imgObj?.optString("backdrop"))
+                val backdrop = validUrl(imgObj?.optString("backdrop")) ?: poster
+
+                val tmdbObj = item.optJSONObject("TMDB_DATA")
+                val synopsis = cleanText(tmdbObj?.optString("synopsis"))
+                    ?: cleanText(tmdbObj?.optString("overview"))
+                    ?: cleanText(item.optString("synopsis"))
+
+                val relDate = cleanText(tmdbObj?.optString("releaseDate")) ?: ""
+                val year = extractFourDigitYear(relDate)
+
+                val ratingDouble = tmdbObj?.optString("rating")?.toDoubleOrNull()
+                    ?: tmdbObj?.optString("vote_average")?.toDoubleOrNull()
+
+                val genresList = parseGenres(tmdbObj)
+                val tmdbId = cleanText(item.optString("tmdbId"))
+                    ?: cleanText(tmdbObj?.optString("id"))
+                val movieRid = cleanText(item.optString("rid"))
+                val seasonsObj = item.optJSONObject("seasons")
+                val sortTime = computeSortTime(item, seasonsObj, relDate)
+
+                result.add(
+                    MediaEntry(
+                        key = itemKey,
+                        categoryType = typeName,
+                        title = title,
+                        poster = poster,
+                        backdrop = backdrop,
+                        synopsis = synopsis,
+                        language = langStr,
+                        status = statusStr,
+                        year = year,
+                        ratingDouble = ratingDouble,
+                        genres = genresList,
+                        tmdbId = tmdbId,
+                        movieRid = movieRid,
+                        seasonsObj = seasonsObj,
+                        sortTime = sortTime
+                    )
+                )
+            }
+        }
+
+        return result.sortedByDescending { it.sortTime }
+    }
+
+    private fun buildWatchUrl(entry: MediaEntry, seasonNum: Int? = null, epNum: Int? = null): String {
+        val
