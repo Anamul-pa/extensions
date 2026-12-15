@@ -59,35 +59,4 @@ class BlakiteProvider : MainAPI() {
     }
 
     private fun validUrl(raw: String?): String? {
-        val t = cleanText(raw) ?: return null
-        if (t.startsWith("https://") || t.startsWith("http://")) return t
-        if (t.startsWith("//")) return "https:$t"
-        return null
-    }
-
-    private fun decodeHtmlEntities(raw: String): String {
-        return raw
-            .replace("&amp;", "&")
-            .replace("\\/", "/")
-            .replace("\\u0026", "&")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-    }
-
-    private fun parseQualityFromLabel(label: String): Int {
-        val digits = label.filter { it.isDigit() }.toIntOrNull() ?: return Qualities.Unknown.value
-        return when (digits) {
-            240 -> Qualities.P240.value
-            360 -> Qualities.P360.value
-            480 -> Qualities.P480.value
-            720 -> Qualities.P720.value
-            1080 -> Qualities.P1080.value
-            else -> digits
-        }
-    }
-
-    private fun detectQualityAndLabelFromUrl(url: String, fallbackLabel: String? = null): Pair<String, Int> {
-        val lower = url.lowercase()
-        return when {
-            lower.contains(".oaa.tar") || lower.contains("240p") -> "240p" to Qualities.P240.value
-            lower.contains(".baa.tar") || lower.
+        val t = cleanText
