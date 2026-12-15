@@ -205,4 +205,143 @@ class ShikaiProvider : MainAPI() {
 
         val gqlQuery = """
             query (${'$'}id: Int) {
-              Media(id:
+              Media(id: ${'$'}id, type: ANIME) {$mediaFields
+              }
+            }
+        """.trimIndent()
+
+        val variables = JSONObject().apply {
+            put("id", animeId)
+        }
+
+        val headers = mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "application/json",
+            "Referer" to "$mainUrl/"
+        )
+
+        val body = JSONObject().apply {
+            put("query", gqlQuery)
+            put("variables", variables)
+        }.toString()
+
+        var title = "Anime $animeId"
+        var poster: String? = null
+        var backdrop: String? = null
+        var plot: String? = null
+        var year: Int? = null
+        var totalEpCount = 1
+        var format = ""
+        val tags = ArrayList<String>()
+
+        try {
+            val metaText = app.post(aniListUrl, headers = headers, requestBody = body.toRequestBody()).text
+            val mediaObj = JSONObject(metaText).optJSONObject("data")?.optJSONObject("Media")
+            if (mediaObj != null) {
+                title = pickTitle(mediaObj.optJSONObject("title"))
+                poster = pickCover(mediaObj)
+                val rawBanner = mediaObj.optString("bannerImage").trim()
+                backdrop = if (rawBanner.isNotEmpty() && rawBanner != "null") rawBanner else poster
+                val rawDesc = mediaObj.optString("description").trim()
+                if (rawDesc.isNotEmpty() && rawDesc != "null") {
+                    plot = rawDesc.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                }
+                val y = mediaObj.optInt("seasonYear", -1)
+                if (y > 1900) year = y
+                val epCount = mediaObj.optInt("episodes", 0)
+                if (epCount > 0) totalEpCount = epCount
+                format = mediaObj.optString("format").uppercase()
+                val genresArr = mediaObj.optJSONArray("genres")
+                if (genresArr != null) {
+                    for (i in 0 until genresArr.length()) {
+                        val g = genresArr.optString(i).trim()
+                        if (g.isNotEmpty() && !tags.contains(g)) tags.add(g)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val episodes = ArrayList<Episode>()
+        try {
+            val epApiUrl = "$apiBase/api/episodes/$animeId"
+            val epText = app.get(epApiUrl, referer = "$mainUrl/?watch=$animeId&ep=1").text
+            val epJson = JSONObject(epText)
+            val epArr = epJson.optJSONArray("episodes")
+            if (epArr != null && epArr.length() > 0) {
+                for (i in 0 until epArr.length()) {
+                    val epObj = epArr.optJSONObject(i) ?: continue
+                    val epNum = epObj.optInt("number", i + 1)
+                    val epTitle = epObj.optString("title").trim().takeIf { it.isNotEmpty() && it != "null" }
+                        ?: "Episode $epNum"
+                    val epImg = epObj.optString("image").trim()
+                        .takeIf { it.isNotEmpty() && it != "null" && it.startsWith("http") }
+                        ?: poster
+                    val epDesc = epObj.optString("description").trim().takeIf { it.isNotEmpty() && it != "null" }
+                    episodes.add(
+                        newEpisode("$animeId:$epNum") {
+                            name = epTitle
+                            season = 1
+                            episode = epNum
+                            posterUrl = epImg
+                            description = epDesc
+                        }
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (episodes.isEmpty()) {
+            val countToBuild = if (format == "MOVIE") 1 else totalEpCount.coerceAtLeast(1)
+            for (epNum in 1..countToBuild) {
+                episodes.add(
+                    newEpisode("$animeId:$epNum") {
+                        name = "Episode $epNum"
+                        season = 1
+                        episode = epNum
+                        posterUrl = poster
+                    }
+                )
+            }
+        } else {
+            episodes.sortBy { it.episode ?: Int.MAX_VALUE }
+        }
+
+        return newAnimeLoadResponse(title, url, TvType.Anime) {
+            posterUrl = poster
+            backgroundPosterUrl = backdrop
+            this.plot = plot
+            this.year = year
+            this.tags = tags
+            addEpisodes(DubStatus.Subbed, episodes)
+        }
+    }
+
+    private fun resolveSubtitleUrl(rawSubUrl: String): String? {
+        val trimmed = rawSubUrl.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+        if (trimmed.startsWith("/")) return "$apiBase$trimmed"
+        return "$apiBase/$trimmed"
+    }
+
+    private fun unpackEval(html: String): String {
+        val startIdx = html.indexOf("eval(function(p,a,c,k,e,d)")
+        if (startIdx < 0) return html
+        val snippet = html.substring(startIdx).take(12000)
+        val splitMarker = "'.split('|')"
+        val splitPos = snippet.indexOf(splitMarker)
+        if (splitPos < 0) return html
+
+        val afterSplit = snippet.substring(splitPos + splitMarker.length)
+        val argsMatch = Regex("""^\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*\{\s*\}\s*\)""").find(afterSplit)
+            ?: return html
+
+        val beforeSplit = snippet.substring(0, splitPos)
+        val headerMatch = Regex(
+            """eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*d\s*\)\s*\{.*?\}\s*\(\s*'"""
+        ).find(beforeSplit) ?: return html
+
+        val payloadStart = headerMatch.range.last + 1
+        val tailPattern = Regex("""'\s*,\s*(\d+)\s*,\s*(\d+)\s*
