@@ -256,7 +256,7 @@ class BlakiteProvider : MainAPI() {
                 backgroundPosterUrl = entry.backdrop
                 plot = entry.synopsis
                 year = entry.year
-                score = entry.ratingScore
+                score = entry.ratingDouble?.let { Score.from10(it) }
                 tags = entry.genres
             }
         }
@@ -317,7 +317,7 @@ class BlakiteProvider : MainAPI() {
             backgroundPosterUrl = entry.backdrop
             plot = entry.synopsis
             year = entry.year
-            score = entry.ratingScore
+            score = entry.ratingDouble?.let { Score.from10(it) }
             tags = entry.genres
             addEpisodes(DubStatus.Subbed, episodes)
         }
