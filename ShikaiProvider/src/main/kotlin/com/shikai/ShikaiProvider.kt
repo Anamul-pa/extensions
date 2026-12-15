@@ -13,7 +13,7 @@ class ShikaiProvider : MainAPI() {
     override val hasMainPage = true
     override var lang = "en"
     override val hasQuickSearch = false
-    override val supportedTypes = setOf(TvType.Anime, TvType.TvSeries, TvType.Movie)
+    override val supportedTypes = setOf(TvType.Anime, TvType.Movie)
 
     private val apiBase = "https://api.shikai.biz"
     private val aniListUrl = "https://graphql.anilist.co"
@@ -76,7 +76,7 @@ class ShikaiProvider : MainAPI() {
         val title = pickTitle(mediaObj.optJSONObject("title"))
         val poster = pickCover(mediaObj)
         val format = mediaObj.optString("format").uppercase()
-        val url = "$mainUrl/?watch=$id&ep=1"
+        val url = "$mainUrl/?watch=$id&ep=1" + if (format == "MOVIE") "&type=movie" else ""
         return if (format == "MOVIE") {
             newMovieSearchResponse(title, url, TvType.Movie) {
                 posterUrl = poster
@@ -92,8 +92,8 @@ class ShikaiProvider : MainAPI() {
         val isMovie = request.data == "MOVIE"
         val query = if (isMovie) {
             """
-            query (${'$'}page: Int, ${'$'}perPage: Int) {
-              Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+            query ($page: Int, $perPage: Int) {
+              Page(page: $page, perPage: $perPage) {
                 pageInfo { hasNextPage }
                 media(type: ANIME, format: MOVIE, sort: [POPULARITY_DESC, SCORE_DESC], isAdult: false) {
                   $mediaFields
@@ -103,10 +103,10 @@ class ShikaiProvider : MainAPI() {
             """.trimIndent()
         } else {
             """
-            query (${'$'}page: Int, ${'$'}perPage: Int, ${'$'}sort: [MediaSort]) {
-              Page(page: ${'$'}page, perPage: ${'$'}perPage) {
+            query ($page: Int, $perPage: Int, $sort: [MediaSort]) {
+              Page(page: $page, perPage: $perPage) {
                 pageInfo { hasNextPage }
-                media(type: ANIME, sort: ${'$'}sort, isAdult: false) {
+                media(type: ANIME, sort: $sort, isAdult: false) {
                   $mediaFields
                 }
               }
@@ -117,9 +117,7 @@ class ShikaiProvider : MainAPI() {
         val variables = JSONObject().apply {
             put("page", page)
             put("perPage", 24)
-            if (!isMovie) {
-                put("sort", JSONArray().put(request.data))
-            }
+            if (!isMovie) put("sort", JSONArray().put(request.data))
         }
 
         val headers = mapOf(
@@ -127,7 +125,6 @@ class ShikaiProvider : MainAPI() {
             "Accept" to "application/json",
             "Referer" to "$mainUrl/"
         )
-
         val body = JSONObject().apply {
             put("query", query)
             put("variables", variables)
@@ -144,7 +141,6 @@ class ShikaiProvider : MainAPI() {
             val item = mediaArr.optJSONObject(i) ?: continue
             toSearchResponse(item)?.let { list.add(it) }
         }
-
         return newHomePageResponse(request.name, list, hasNext)
     }
 
@@ -153,9 +149,9 @@ class ShikaiProvider : MainAPI() {
         if (trimmed.isEmpty()) return emptyList()
 
         val gqlQuery = """
-            query (${'$'}search: String, ${'$'}page: Int, ${'$'}perPage: Int) {
-              Page(page: ${'$'}page, perPage: ${'$'}perPage) {
-                media(search: ${'$'}search, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
+            query ($search: String, $page: Int, $perPage: Int) {
+              Page(page: $page, perPage: $perPage) {
+                media(search: $search, type: ANIME, sort: POPULARITY_DESC, isAdult: false) {
                   $mediaFields
                 }
               }
@@ -167,13 +163,11 @@ class ShikaiProvider : MainAPI() {
             put("page", 1)
             put("perPage", 24)
         }
-
         val headers = mapOf(
             "Content-Type" to "application/json",
             "Accept" to "application/json",
             "Referer" to "$mainUrl/"
         )
-
         val body = JSONObject().apply {
             put("query", gqlQuery)
             put("variables", variables)
@@ -203,25 +197,21 @@ class ShikaiProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         val animeId = extractAnimeId(url) ?: return null
+        val requestedAsMovie = Regex("[?&]type=movie(?:&|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)
 
         val gqlQuery = """
-            query (${'$'}id: Int) {
-              Media(id: ${'$'}id, type: ANIME) {
+            query ($id: Int) {
+              Media(id: $id, type: ANIME) {
                 $mediaFields
               }
             }
         """.trimIndent()
-
-        val variables = JSONObject().apply {
-            put("id", animeId)
-        }
-
+        val variables = JSONObject().apply { put("id", animeId) }
         val headers = mapOf(
             "Content-Type" to "application/json",
             "Accept" to "application/json",
             "Referer" to "$mainUrl/"
         )
-
         val body = JSONObject().apply {
             put("query", gqlQuery)
             put("variables", variables)
@@ -256,12 +246,23 @@ class ShikaiProvider : MainAPI() {
                 val genresArr = mediaObj.optJSONArray("genres")
                 if (genresArr != null) {
                     for (i in 0 until genresArr.length()) {
-                        val g = genresArr.optString(i).trim()
-                        if (g.isNotEmpty() && !tags.contains(g)) tags.add(g)
+                        val genre = genresArr.optString(i).trim()
+                        if (genre.isNotEmpty() && !tags.contains(genre)) tags.add(genre)
                     }
                 }
             }
         } catch (_: Exception) {
+        }
+
+        // Movies use a MovieLoadResponse and pass one playable item to loadLinks.
+        if (requestedAsMovie || format == "MOVIE") {
+            return newMovieLoadResponse(title, url, TvType.Movie, dataUrl = "$animeId:1") {
+                posterUrl = poster
+                backgroundPosterUrl = backdrop
+                this.plot = plot
+                this.year = year
+                this.tags = tags
+            }
         }
 
         val episodes = ArrayList<Episode>()
@@ -274,37 +275,32 @@ class ShikaiProvider : MainAPI() {
                 for (i in 0 until epArr.length()) {
                     val epObj = epArr.optJSONObject(i) ?: continue
                     val epNum = epObj.optInt("number", i + 1)
-                    val epTitle = epObj.optString("title").trim().takeIf { it.isNotEmpty() && it != "null" }
-                        ?: "Episode $epNum"
+                    val epTitle = epObj.optString("title").trim()
+                        .takeIf { it.isNotEmpty() && it != "null" } ?: "Episode $epNum"
                     val epImg = epObj.optString("image").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" && it.startsWith("http") }
-                        ?: poster
-                    val epDesc = epObj.optString("description").trim().takeIf { it.isNotEmpty() && it != "null" }
-                    episodes.add(
-                        newEpisode("$animeId:$epNum") {
-                            name = epTitle
-                            season = 1
-                            episode = epNum
-                            posterUrl = epImg
-                            description = epDesc
-                        }
-                    )
+                        .takeIf { it.isNotEmpty() && it != "null" && it.startsWith("http") } ?: poster
+                    val epDesc = epObj.optString("description").trim()
+                        .takeIf { it.isNotEmpty() && it != "null" }
+                    episodes.add(newEpisode("$animeId:$epNum") {
+                        name = epTitle
+                        season = 1
+                        episode = epNum
+                        posterUrl = epImg
+                        description = epDesc
+                    })
                 }
             }
         } catch (_: Exception) {
         }
 
         if (episodes.isEmpty()) {
-            val countToBuild = if (format == "MOVIE") 1 else totalEpCount.coerceAtLeast(1)
-            for (epNum in 1..countToBuild) {
-                episodes.add(
-                    newEpisode("$animeId:$epNum") {
-                        name = "Episode $epNum"
-                        season = 1
-                        episode = epNum
-                        posterUrl = poster
-                    }
-                )
+            for (epNum in 1..totalEpCount.coerceAtLeast(1)) {
+                episodes.add(newEpisode("$animeId:$epNum") {
+                    name = "Episode $epNum"
+                    season = 1
+                    episode = epNum
+                    posterUrl = poster
+                })
             }
         } else {
             episodes.sortBy { it.episode ?: Int.MAX_VALUE }
@@ -345,7 +341,6 @@ class ShikaiProvider : MainAPI() {
         var foundAny = false
         val seenStreams = HashSet<String>()
         val seenSubs = HashSet<String>()
-
         val reqHeaders = mapOf(
             "Accept" to "*/*",
             "Origin" to mainUrl,
@@ -362,8 +357,7 @@ class ShikaiProvider : MainAPI() {
                     if (!json.optBoolean("success", false)) continue
 
                     val actualProvider = json.optString("provider").trim()
-                        .takeIf { it.isNotEmpty() && it != "null" }
-                        ?: providerName
+                        .takeIf { it.isNotEmpty() && it != "null" } ?: providerName
                     val streamUrl = json.optString("streamUrl").trim()
                         .takeIf { it.isNotEmpty() && it != "null" }
                     val embedUrl = json.optString("embedUrl").trim()
@@ -374,20 +368,16 @@ class ShikaiProvider : MainAPI() {
                         for (i in 0 until subArr.length()) {
                             val subObj = subArr.optJSONObject(i) ?: continue
                             val subUrlCandidate = resolveSubtitleUrl(subObj.optString("url"))
-                                ?: resolveSubtitleUrl(subObj.optString("rawUrl"))
-                                ?: continue
+                                ?: resolveSubtitleUrl(subObj.optString("rawUrl")) ?: continue
                             if (seenSubs.add(subUrlCandidate)) {
                                 val langLabel = subObj.optString("label").trim()
                                     .takeIf { it.isNotEmpty() && it != "null" }
                                     ?: subObj.optString("language").trim()
-                                        .takeIf { it.isNotEmpty() && it != "null" }
-                                    ?: "Subtitles"
-                                subtitleCallback.invoke(
-                                    newSubtitleFile(
-                                        lang = "$langLabel (${audio.uppercase()})",
-                                        url = subUrlCandidate
-                                    )
-                                )
+                                        .takeIf { it.isNotEmpty() && it != "null" } ?: "Subtitles"
+                                subtitleCallback.invoke(newSubtitleFile(
+                                    lang = "$langLabel (${audio.uppercase()})",
+                                    url = subUrlCandidate
+                                ))
                             }
                         }
                     }
@@ -396,31 +386,25 @@ class ShikaiProvider : MainAPI() {
                         val isM3u8 = streamUrl.contains(".m3u8", ignoreCase = true)
                         val streamReferer = if (streamUrl.contains("flixcloud.cc", ignoreCase = true)) {
                             "https://flixcloud.cc/"
-                        } else {
-                            "$mainUrl/"
-                        }
-                        callback.invoke(
-                            newExtractorLink(
-                                source = name,
-                                name = "$actualProvider (${audio.uppercase()})",
-                                url = streamUrl,
-                                type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                            ) {
-                                this.quality = Qualities.Unknown.value
-                                this.referer = streamReferer
-                                this.headers = mapOf("Origin" to streamReferer.trimEnd('/'))
-                            }
-                        )
+                        } else "$mainUrl/"
+                        callback.invoke(newExtractorLink(
+                            source = name,
+                            name = "$actualProvider (${audio.uppercase()})",
+                            url = streamUrl,
+                            type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                        ) {
+                            this.quality = Qualities.Unknown.value
+                            this.referer = streamReferer
+                            this.headers = mapOf("Origin" to streamReferer.trimEnd('/'))
+                        })
                         foundAny = true
                     } else if (embedUrl != null && seenStreams.add(embedUrl)) {
-                        val ok = loadExtractor(embedUrl, "$mainUrl/", subtitleCallback, callback)
-                        if (ok) foundAny = true
+                        if (loadExtractor(embedUrl, "$mainUrl/", subtitleCallback, callback)) foundAny = true
                     }
                 } catch (_: Exception) {
                 }
             }
         }
-
         return foundAny
     }
 }
