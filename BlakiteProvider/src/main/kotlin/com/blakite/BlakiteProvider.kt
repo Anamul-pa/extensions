@@ -56,7 +56,8 @@ class BlakiteProvider : MainAPI() {
         val label: String,
         val url: String,
         val isM3u8: Boolean,
-        val qualityInt: Int
+        val qualityInt: Int,
+        val hasRange: Boolean = false
     )
 
     private fun cleanText(raw: String?): String? {
@@ -517,25 +518,7 @@ class BlakiteProvider : MainAPI() {
                 val encRange = URLEncoder.encode(rangeVal, "UTF-8")
                 val url = "$rumbleCdnBase/$dataId.$suffix.tar?r_file=chunklist.m3u8&r_type=application%2Fvnd.apple.mpegurl&r_range=$encRange"
                 validUrl(url)?.let {
-                    streams.add(ExtractedStream(qLabel, it, true, qInt))
-                }
-            }
-        }
-
-        if (streams.isEmpty()) {
-            val defaultSuffixes = listOf(
-                "240p" to "oaa",
-                "360p" to "baa",
-                "480p" to "caa",
-                "720p" to "gaa",
-                "1080p" to "haa"
-            )
-            for (pair in defaultSuffixes) {
-                val (qLabel, suffix) = pair
-                val (_, qInt) = detectQualityAndLabelFromUrl(qLabel, qLabel)
-                val url = "$rumbleCdnBase/$dataId.$suffix.tar?r_file=chunklist.m3u8&r_type=application%2Fvnd.apple.mpegurl"
-                validUrl(url)?.let {
-                    streams.add(ExtractedStream(qLabel, it, true, qInt))
+                    streams.add(ExtractedStream(qLabel, it, true, qInt, hasRange = true))
                 }
             }
         }
@@ -569,12 +552,14 @@ class BlakiteProvider : MainAPI() {
                     validStreamUrl.contains("chunklist", ignoreCase = true) ||
                     lowerBlock.contains("m3u8") ||
                     lowerBlock.contains("mpegurl")
+                val hasRange = validStreamUrl.contains("r_range=", ignoreCase = true)
                 result.add(
                     ExtractedStream(
                         label = qLabel,
                         url = validStreamUrl,
                         isM3u8 = isHls,
-                        qualityInt = qInt
+                        qualityInt = qInt,
+                        hasRange = hasRange
                     )
                 )
             }
@@ -670,7 +655,8 @@ class BlakiteProvider : MainAPI() {
         isMovie: Boolean,
         seasonNum: Int,
         epNum: Int,
-        tmdbId: String?
+        tmdbId: String?,
+        rid: String?
     ): List<String> {
         val urls = ArrayList<String>()
         val titleSlug = entry?.let { toSlug(it.title, isMovie, seasonNum, epNum) }
@@ -679,6 +665,10 @@ class BlakiteProvider : MainAPI() {
         if (titleSlug != null && titleSlug.isNotEmpty()) {
             val encSlug = URLEncoder.encode(titleSlug, "UTF-8")
             urls.add("$serverBase/download.php?slug=$encSlug")
+        }
+        if (!rid.isNullOrBlank()) {
+            val encRid = URLEncoder.encode(rid, "UTF-8")
+            urls.add("$serverBase/download.php?rid=$encRid")
         }
         if (!tmdbId.isNullOrBlank()) {
             val encTmdb = URLEncoder.encode(tmdbId, "UTF-8")
@@ -781,27 +771,17 @@ class BlakiteProvider : MainAPI() {
         val decoded = decodeEscapes(rawPayload)
         var emitted = false
 
-        for (qs in extractQualityButtons(decoded)) {
+        val buttonStreams = extractQualityButtons(decoded)
+        val rumbleRangeStreams = buildRumbleChunklistStreams(decoded)
+        val combined = (buttonStreams + rumbleRangeStreams).sortedByDescending { it.hasRange }
+
+        for (qs in combined) {
+            val tag = if (qs.hasRange) "${qs.label} [Range]" else qs.label
             if (emitStream(
                     streamUrl = qs.url,
-                    displayName = "$name - ${qs.label}",
+                    displayName = "$name - $tag",
                     qualityVal = qs.qualityInt,
                     isHls = qs.isM3u8,
-                    fallbackReferer = sourceUrl,
-                    seenUrls = seenUrls,
-                    callback = callback
-                )
-            ) {
-                emitted = true
-            }
-        }
-
-        for (rs in buildRumbleChunklistStreams(decoded)) {
-            if (emitStream(
-                    streamUrl = rs.url,
-                    displayName = "$name - ${rs.label}",
-                    qualityVal = rs.qualityInt,
-                    isHls = true,
                     fallbackReferer = sourceUrl,
                     seenUrls = seenUrls,
                     callback = callback
@@ -872,7 +852,7 @@ class BlakiteProvider : MainAPI() {
         val seenUrls = HashSet<String>()
         val watchRef = "$mainUrl/2026/12/streaming.html?type=$itemType&id=$itemKey&s=$seasonNum&episode=$epNum"
 
-        val downloadUrls = collectDownloadPhpUrls(entry, itemKey, isMovie, seasonNum, epNum, tmdbId)
+        val downloadUrls = collectDownloadPhpUrls(entry, itemKey, isMovie, seasonNum, epNum, tmdbId, rid)
         for (dlPageUrl in downloadUrls) {
             if (!seenUrls.add(dlPageUrl)) continue
             try {
@@ -886,7 +866,6 @@ class BlakiteProvider : MainAPI() {
 
         val candidates = collectPlayerCandidates(isMovie, seasonNum, epNum, tmdbId, rid)
         for (cand in candidates) {
-            val label = cand.first
             val targetUrl = cand.second
             if (!seenUrls.add(targetUrl)) continue
             try {
