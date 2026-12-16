@@ -76,21 +76,9 @@ class BlakiteProvider : MainAPI() {
             url.contains("}")
     }
 
-    private fun hasValidRumbleRangeIfNeeded(url: String): Boolean {
-        if (!url.contains("rumble.cloud", ignoreCase = true)) return true
-        if (!url.contains("chunklist.m3u8", ignoreCase = true)) return true
-        val match = Regex("[?&]r_range=([0-9]+-[0-9]+)").find(url) ?: return false
-        val parts = match.groupValues[1].split("-")
-        if (parts.size != 2) return false
-        val start = parts[0].toLongOrNull() ?: return false
-        val end = parts[1].toLongOrNull() ?: return false
-        return end > start
-    }
-
     private fun validUrl(raw: String?): String? {
         val t = cleanText(raw) ?: return null
         if (isBrokenOrTemplateUrl(t)) return null
-        if (!hasValidRumbleRangeIfNeeded(t)) return null
         if (t.startsWith("https://") || t.startsWith("http://")) return t
         if (t.startsWith("//")) return "https:$t"
         return null
@@ -534,7 +522,24 @@ class BlakiteProvider : MainAPI() {
             }
         }
 
-        // r_range chara broken link jate emit na hoy tai fallback loop remove kora hoyeche
+        if (streams.isEmpty()) {
+            val defaultSuffixes = listOf(
+                "240p" to "oaa",
+                "360p" to "baa",
+                "480p" to "caa",
+                "720p" to "gaa",
+                "1080p" to "haa"
+            )
+            for (pair in defaultSuffixes) {
+                val (qLabel, suffix) = pair
+                val (_, qInt) = detectQualityAndLabelFromUrl(qLabel, qLabel)
+                val url = "$rumbleCdnBase/$dataId.$suffix.tar?r_file=chunklist.m3u8&r_type=application%2Fvnd.apple.mpegurl"
+                validUrl(url)?.let {
+                    streams.add(ExtractedStream(qLabel, it, true, qInt))
+                }
+            }
+        }
+
         return streams
     }
 
