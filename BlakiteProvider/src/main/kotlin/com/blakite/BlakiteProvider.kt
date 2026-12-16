@@ -566,6 +566,7 @@ class BlakiteProvider : MainAPI() {
                 val (qLabel, qInt) = detectQualityAndLabelFromUrl(validStreamUrl, rawLabel)
                 val lowerBlock = block.lowercase()
                 val isHls = validStreamUrl.contains(".m3u8", ignoreCase = true) ||
+                    validStreamUrl.contains("chunklist", ignoreCase = true) ||
                     lowerBlock.contains("m3u8") ||
                     lowerBlock.contains("mpegurl")
                 result.add(
