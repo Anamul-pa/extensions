@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 class BlakiteProvider : MainAPI() {
@@ -18,6 +19,12 @@ class BlakiteProvider : MainAPI() {
     private val serverBase = "https://blakiteapi.xyz"
     private val primaryEmbedBase = "https://iframe985413457.blogspot.com/"
     private val rumbleCdnBase = "https://hugh.cdn.rumble.cloud/video"
+
+    private val rumbleHeaders = mapOf(
+        "Referer" to "https://rumble.com/",
+        "Origin" to "https://rumble.com",
+        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    )
 
     override val mainPage = mainPageOf(
         "all" to "Recently Updated",
@@ -59,8 +66,19 @@ class BlakiteProvider : MainAPI() {
         return t
     }
 
+    private fun isBrokenOrTemplateUrl(url: String): Boolean {
+        return url.contains("$") ||
+            url.contains("`") ||
+            url.contains("%7B", ignoreCase = true) ||
+            url.contains("%7D", ignoreCase = true) ||
+            url.contains("%60", ignoreCase = true) ||
+            url.contains("{") ||
+            url.contains("}")
+    }
+
     private fun validUrl(raw: String?): String? {
         val t = cleanText(raw) ?: return null
+        if (isBrokenOrTemplateUrl(t)) return null
         if (t.startsWith("https://") || t.startsWith("http://")) return t
         if (t.startsWith("//")) return "https:$t"
         return null
@@ -443,21 +461,31 @@ class BlakiteProvider : MainAPI() {
         return htmlSnippet.substring(gtIdx + 1, ltIdx)
     }
 
+    private fun sanitizeDataId(rawId: String?): String? {
+        val cleaned = cleanText(rawId) ?: return null
+        if (isBrokenOrTemplateUrl(cleaned)) return null
+        val decoded = try {
+            URLDecoder.decode(cleaned, "UTF-8")
+        } catch (_: Exception) {
+            cleaned
+        }
+        val trimmed = decoded.trim().trim('/')
+        if (trimmed.isEmpty() || isBrokenOrTemplateUrl(trimmed)) return null
+        return trimmed
+    }
+
     private fun extractDataId(decodedText: String): String? {
         val jsonMatch = Regex("\"dataId\"\\s*:\\s*\"([^\"]+)\"").find(decodedText)
         if (jsonMatch != null) {
-            val v = cleanText(jsonMatch.groupValues[1])
-            if (v != null) return v.trim('/')
+            sanitizeDataId(jsonMatch.groupValues[1])?.let { return it }
         }
         val queryMatch = Regex("[?&]did=([^&\"'\\s]+)").find(decodedText)
         if (queryMatch != null) {
-            val v = cleanText(java.net.URLDecoder.decode(queryMatch.groupValues[1], "UTF-8"))
-            if (v != null) return v.trim('/')
+            sanitizeDataId(queryMatch.groupValues[1])?.let { return it }
         }
         val cdnMatch = Regex("rumble\\.cloud/video/([^?\"'\\s]+?)\\.(?:oaa|baa|caa|gaa|haa)\\.tar").find(decodedText)
         if (cdnMatch != null) {
-            val v = cleanText(cdnMatch.groupValues[1])
-            if (v != null) return v.trim('/')
+            sanitizeDataId(cdnMatch.groupValues[1])?.let { return it }
         }
         return null
     }
@@ -470,7 +498,7 @@ class BlakiteProvider : MainAPI() {
         val rangesRaw = rangesMatch?.groupValues?.getOrNull(1)
             ?: extractQueryParam(decodedText, "ranges")?.let {
                 try {
-                    java.net.URLDecoder.decode(it, "UTF-8")
+                    URLDecoder.decode(it, "UTF-8")
                 } catch (_: Exception) {
                     it
                 }
@@ -488,7 +516,9 @@ class BlakiteProvider : MainAPI() {
                 val (qLabel, qInt) = detectQualityAndLabelFromUrl(qRaw, qRaw)
                 val encRange = URLEncoder.encode(rangeVal, "UTF-8")
                 val url = "$rumbleCdnBase/$dataId.$suffix.tar?r_file=chunklist.m3u8&r_type=application%2Fvnd.apple.mpegurl&r_range=$encRange"
-                streams.add(ExtractedStream(qLabel, url, true, qInt))
+                validUrl(url)?.let {
+                    streams.add(ExtractedStream(qLabel, it, true, qInt))
+                }
             }
         }
 
@@ -504,7 +534,9 @@ class BlakiteProvider : MainAPI() {
                 val (qLabel, suffix) = pair
                 val (_, qInt) = detectQualityAndLabelFromUrl(qLabel, qLabel)
                 val url = "$rumbleCdnBase/$dataId.$suffix.tar?r_file=chunklist.m3u8&r_type=application%2Fvnd.apple.mpegurl"
-                streams.add(ExtractedStream(qLabel, url, true, qInt))
+                validUrl(url)?.let {
+                    streams.add(ExtractedStream(qLabel, it, true, qInt))
+                }
             }
         }
 
@@ -578,8 +610,9 @@ class BlakiteProvider : MainAPI() {
                     end++
                 }
                 val candidate = normalized.substring(start, end).trimEnd(',', ';')
-                if (candidate.startsWith("http") && !found.contains(candidate)) {
-                    found.add(candidate)
+                val safeCandidate = validUrl(candidate)
+                if (safeCandidate != null && !found.contains(safeCandidate)) {
+                    found.add(safeCandidate)
                 }
             }
             idx = foundIdx + marker.length
@@ -599,7 +632,7 @@ class BlakiteProvider : MainAPI() {
             val tagStr = normalized.substring(iframeIdx, tagEnd + 1)
             val rawSrc = (extractAttr(tagStr, "src") ?: extractAttr(tagStr, "data-src"))?.trim()
             val fullSrc = validUrl(rawSrc)
-                ?: if (rawSrc?.startsWith("/") == true) "$serverBase$rawSrc" else null
+                ?: if (rawSrc?.startsWith("/") == true) validUrl("$serverBase$rawSrc") else null
             if (fullSrc != null && !found.contains(fullSrc)) {
                 found.add(fullSrc)
             }
@@ -704,6 +737,40 @@ class BlakiteProvider : MainAPI() {
         return if (slashIdx > hostStart) url.substring(0, slashIdx) else url
     }
 
+    private suspend fun emitStream(
+        streamUrl: String,
+        displayName: String,
+        qualityVal: Int,
+        isHls: Boolean,
+        fallbackReferer: String,
+        seenUrls: HashSet<String>,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val safeUrl = validUrl(streamUrl) ?: return false
+        if (!seenUrls.add(safeUrl)) return false
+        val isRumble = safeUrl.contains("rumble.cloud", ignoreCase = true)
+        callback.invoke(
+            newExtractorLink(
+                source = name,
+                name = displayName,
+                url = safeUrl,
+                type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+            ) {
+                this.quality = qualityVal
+                this.referer = if (isRumble) "https://rumble.com/" else fallbackReferer
+                this.headers = if (isRumble) {
+                    rumbleHeaders
+                } else {
+                    mapOf(
+                        "Referer" to fallbackReferer,
+                        "Origin" to originOf(fallbackReferer)
+                    )
+                }
+            }
+        )
+        return true
+    }
+
     private suspend fun processPayload(
         sourceUrl: String,
         rawPayload: String,
@@ -714,85 +781,65 @@ class BlakiteProvider : MainAPI() {
         var emitted = false
 
         for (qs in extractQualityButtons(decoded)) {
-            if (!seenUrls.add(qs.url)) continue
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name - ${qs.label}",
-                    url = qs.url,
-                    type = if (qs.isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.quality = qs.qualityInt
-                    this.referer = sourceUrl
-                    this.headers = mapOf(
-                        "Referer" to sourceUrl,
-                        "Origin" to originOf(sourceUrl)
-                    )
-                }
-            )
-            emitted = true
+            if (emitStream(
+                    streamUrl = qs.url,
+                    displayName = "$name - ${qs.label}",
+                    qualityVal = qs.qualityInt,
+                    isHls = qs.isM3u8,
+                    fallbackReferer = sourceUrl,
+                    seenUrls = seenUrls,
+                    callback = callback
+                )
+            ) {
+                emitted = true
+            }
         }
 
         for (rs in buildRumbleChunklistStreams(decoded)) {
-            if (!seenUrls.add(rs.url)) continue
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name - ${rs.label}",
-                    url = rs.url,
-                    type = ExtractorLinkType.M3U8
-                ) {
-                    this.quality = rs.qualityInt
-                    this.referer = sourceUrl
-                    this.headers = mapOf(
-                        "Referer" to sourceUrl,
-                        "Origin" to originOf(sourceUrl)
-                    )
-                }
-            )
-            emitted = true
+            if (emitStream(
+                    streamUrl = rs.url,
+                    displayName = "$name - ${rs.label}",
+                    qualityVal = rs.qualityInt,
+                    isHls = true,
+                    fallbackReferer = sourceUrl,
+                    seenUrls = seenUrls,
+                    callback = callback
+                )
+            ) {
+                emitted = true
+            }
         }
 
         val hlsTokens = (extractUrlTokens(decoded, "chunklist.m3u8") + extractUrlTokens(decoded, ".m3u8")).distinct()
         for (mUrl in hlsTokens) {
-            if (!seenUrls.add(mUrl)) continue
             val (qLabel, qInt) = detectQualityAndLabelFromUrl(mUrl)
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name ($qLabel)",
-                    url = mUrl,
-                    type = ExtractorLinkType.M3U8
-                ) {
-                    this.quality = qInt
-                    this.referer = sourceUrl
-                    this.headers = mapOf(
-                        "Referer" to sourceUrl,
-                        "Origin" to originOf(sourceUrl)
-                    )
-                }
-            )
-            emitted = true
+            if (emitStream(
+                    streamUrl = mUrl,
+                    displayName = "$name ($qLabel)",
+                    qualityVal = qInt,
+                    isHls = true,
+                    fallbackReferer = sourceUrl,
+                    seenUrls = seenUrls,
+                    callback = callback
+                )
+            ) {
+                emitted = true
+            }
         }
 
         for (mp4Url in extractUrlTokens(decoded, ".mp4")) {
-            if (!seenUrls.add(mp4Url)) continue
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name (MP4)",
-                    url = mp4Url,
-                    type = ExtractorLinkType.VIDEO
-                ) {
-                    this.quality = Qualities.Unknown.value
-                    this.referer = sourceUrl
-                    this.headers = mapOf(
-                        "Referer" to sourceUrl,
-                        "Origin" to originOf(sourceUrl)
-                    )
-                }
-            )
-            emitted = true
+            if (emitStream(
+                    streamUrl = mp4Url,
+                    displayName = "$name (MP4)",
+                    qualityVal = Qualities.Unknown.value,
+                    isHls = false,
+                    fallbackReferer = sourceUrl,
+                    seenUrls = seenUrls,
+                    callback = callback
+                )
+            ) {
+                emitted = true
+            }
         }
 
         return emitted
