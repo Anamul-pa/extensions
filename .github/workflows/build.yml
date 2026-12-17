@@ -38,8 +38,7 @@ jobs:
 
             if ./gradlew --no-configuration-cache \
               :TMDBEmbedProvider:make \
-              :MovieLinkBdProvider:make \
-              :BlakiteProvider:make; then
+              :MovieLinkBdProvider:make; then
               break
             fi
 
