@@ -132,7 +132,7 @@ class BlakiteProvider : MainAPI() {
         if (lower.contains(".caa.tar") || lower.contains("480p")) return "480p" to Qualities.P480.value
         if (lower.contains(".gaa.tar") || lower.contains("720p")) return "720p" to Qualities.P720.value
         if (lower.contains(".haa.tar") || lower.contains("1080p")) return "1080p" to Qualities.P1080.value
-        val lbl = cleanText(fallbackLabel) ?: "HLS"
+        val lbl = cleanText(fallbackLabel) ?: return "Auto" to Qualities.Unknown.value
         return lbl to parseQualityFromLabel(lbl)
     }
 
@@ -456,7 +456,6 @@ class BlakiteProvider : MainAPI() {
         val dataId = extractDataId(sourceText) ?: extractDataId(decodedFull) ?: return emptyList()
         val streams = ArrayList<ExtractedStream>()
 
-        // Capture ranges from JSON or URL query parameter (handles %0A / %20 encoding)
         val rangesRaw = Regex("\"ranges\"\\s*:\\s*\"([^\"]+)\"").find(decodedFull)?.groupValues?.getOrNull(1)
             ?: Regex("[?&]ranges=([^&\"'\\s<>]+)").find(sourceText)?.groupValues?.getOrNull(1)?.let { safeUrlDecode(it) }
             ?: Regex("[?&]ranges=([^&\"'\\s<>]+)").find(decodedFull)?.groupValues?.getOrNull(1)
@@ -714,10 +713,11 @@ class BlakiteProvider : MainAPI() {
         seenUrls: HashSet<String>,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val combinedText = "$sourceUrl\n${decodeEscapes(rawPayload)}"
+        val decodedPayload = decodeEscapes(rawPayload)
+        val combinedText = "$sourceUrl\n$decodedPayload"
         var emitted = false
 
-        val buttonStreams = extractQualityButtons(decodeEscapes(rawPayload))
+        val buttonStreams = extractQualityButtons(decodedPayload)
         val rumbleRangeStreams = buildRumbleChunklistStreams(combinedText)
         val combined = (buttonStreams + rumbleRangeStreams).sortedByDescending { it.hasRange }
 
@@ -728,38 +728,6 @@ class BlakiteProvider : MainAPI() {
                     displayName = "$name - $tag",
                     qualityVal = qs.qualityInt,
                     isHls = qs.isM3u8,
-                    fallbackReferer = sourceUrl,
-                    seenUrls = seenUrls,
-                    callback = callback
-                )
-            ) {
-                emitted = true
-            }
-        }
-
-        val hlsTokens = (extractUrlTokens(combinedText, "chunklist.m3u8") + extractUrlTokens(combinedText, ".m3u8")).distinct()
-        for (mUrl in hlsTokens) {
-            val (qLabel, qInt) = detectQualityAndLabelFromUrl(mUrl)
-            if (emitStream(
-                    streamUrl = mUrl,
-                    displayName = "$name ($qLabel)",
-                    qualityVal = qInt,
-                    isHls = true,
-                    fallbackReferer = sourceUrl,
-                    seenUrls = seenUrls,
-                    callback = callback
-                )
-            ) {
-                emitted = true
-            }
-        }
-
-        for (mp4Url in extractUrlTokens(combinedText, ".mp4")) {
-            if (emitStream(
-                    streamUrl = mp4Url,
-                    displayName = "$name (MP4)",
-                    qualityVal = Qualities.Unknown.value,
-                    isHls = false,
                     fallbackReferer = sourceUrl,
                     seenUrls = seenUrls,
                     callback = callback
