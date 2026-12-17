@@ -36,5 +36,25 @@
     "description": "MovieLinkBD Movies and TV Series Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MovieLinkBdProvider.cs3",
     "name": "MovieLinkBdProvider"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 10000,
+    "status": 1,
+    "language": "hi",
+    "authors": [
+      "Anamul"
+    ],
+    "tvTypes": [
+      "Anime",
+      "TvSeries",
+      "Movie"
+    ],
+    "version": 1,
+    "internalName": "BlakiteProvider",
+    "description": "Blakite Anime - Hindi & English Dubbed/Subbed Anime, Movies & Dramas",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/BlakiteProvider.cs3",
+    "name": "Blakite"
   }
 ]
