@@ -94,6 +94,14 @@ class BlakiteProvider : MainAPI() {
             .replace("&#39;", "'")
     }
 
+    private fun safeUrlDecode(raw: String): String {
+        return try {
+            URLDecoder.decode(raw, "UTF-8")
+        } catch (_: Exception) {
+            raw
+        }
+    }
+
     private fun parseQualityFromLabel(label: String): Int {
         val digits = label.filter { it.isDigit() }.toIntOrNull() ?: return Qualities.Unknown.value
         return when (digits) {
@@ -153,12 +161,9 @@ class BlakiteProvider : MainAPI() {
         if (genresArr != null) {
             for (i in 0 until genresArr.length()) {
                 val gRaw = cleanText(genresArr.optString(i)) ?: continue
-                val parts = gRaw.split("&")
-                for (part in parts) {
+                for (part in gRaw.split("&")) {
                     val g = part.trim()
-                    if (g.isNotEmpty() && !genresList.contains(g)) {
-                        genresList.add(g)
-                    }
+                    if (g.isNotEmpty() && !genresList.contains(g)) genresList.add(g)
                 }
             }
         }
@@ -198,17 +203,15 @@ class BlakiteProvider : MainAPI() {
         val backdrop = validUrl(imgObj?.optString("backdrop")) ?: poster
 
         val tmdbObj = item.optJSONObject("TMDB_DATA")
-        val s1 = cleanText(tmdbObj?.optString("synopsis"))
-        val s2 = cleanText(tmdbObj?.optString("overview"))
-        val s3 = cleanText(item.optString("synopsis"))
-        val synopsis = s1 ?: s2 ?: s3
+        val synopsis = cleanText(tmdbObj?.optString("synopsis"))
+            ?: cleanText(tmdbObj?.optString("overview"))
+            ?: cleanText(item.optString("synopsis"))
 
         val relDate = cleanText(tmdbObj?.optString("releaseDate")) ?: ""
         val year = extractFourDigitYear(relDate)
 
-        val r1 = tmdbObj?.optString("rating")?.toDoubleOrNull()
-        val r2 = tmdbObj?.optString("vote_average")?.toDoubleOrNull()
-        val ratingScore = r1 ?: r2
+        val ratingScore = tmdbObj?.optString("rating")?.toDoubleOrNull()
+            ?: tmdbObj?.optString("vote_average")?.toDoubleOrNull()
 
         val genresList = parseGenres(tmdbObj)
         val tmdbId = cleanText(item.optString("tmdbId")) ?: cleanText(tmdbObj?.optString("id"))
@@ -242,10 +245,7 @@ class BlakiteProvider : MainAPI() {
             "series" to "Series",
             "dramas" to "Drama"
         )
-
-        for (pair in groups) {
-            val objKey = pair.first
-            val typeName = pair.second
+        for ((objKey, typeName) in groups) {
             val mapObj = rootData.optJSONObject(objKey) ?: continue
             val keys = mapObj.keys()
             while (keys.hasNext()) {
@@ -254,25 +254,16 @@ class BlakiteProvider : MainAPI() {
                 result.add(parseSingleEntry(itemKey, item, typeName))
             }
         }
-
         return result.sortedByDescending { it.sortTime }
     }
 
     private fun buildWatchUrl(entry: MediaEntry, seasonNum: Int? = null, epNum: Int? = null): String {
         val sb = StringBuilder()
         sb.append(mainUrl)
-        sb.append("/2026/12/streaming.html?type=")
-        sb.append(entry.categoryType)
-        sb.append("&id=")
-        sb.append(entry.key)
-        if (seasonNum != null) {
-            sb.append("&s=")
-            sb.append(seasonNum)
-        }
-        if (epNum != null) {
-            sb.append("&episode=")
-            sb.append(epNum)
-        }
+        sb.append("/2026/12/streaming.html?type=").append(entry.categoryType)
+        sb.append("&id=").append(entry.key)
+        if (seasonNum != null) sb.append("&s=").append(seasonNum)
+        if (epNum != null) sb.append("&episode=").append(epNum)
         return sb.toString()
     }
 
@@ -280,15 +271,9 @@ class BlakiteProvider : MainAPI() {
         val watchUrl = buildWatchUrl(entry)
         val displayName = "${entry.title} [${entry.language}]"
         return when (entry.categoryType) {
-            "Movie" -> newMovieSearchResponse(displayName, watchUrl, TvType.Movie) {
-                posterUrl = entry.poster
-            }
-            "Drama" -> newTvSeriesSearchResponse(displayName, watchUrl, TvType.TvSeries) {
-                posterUrl = entry.poster
-            }
-            else -> newAnimeSearchResponse(displayName, watchUrl, TvType.Anime) {
-                posterUrl = entry.poster
-            }
+            "Movie" -> newMovieSearchResponse(displayName, watchUrl, TvType.Movie) { posterUrl = entry.poster }
+            "Drama" -> newTvSeriesSearchResponse(displayName, watchUrl, TvType.TvSeries) { posterUrl = entry.poster }
+            else -> newAnimeSearchResponse(displayName, watchUrl, TvType.Anime) { posterUrl = entry.poster }
         }
     }
 
@@ -309,24 +294,17 @@ class BlakiteProvider : MainAPI() {
             "dramas" -> all.filter { it.categoryType == "Drama" }
             else -> all
         }
-
         val perPage = 24
         val fromIdx = ((page - 1) * perPage).coerceAtLeast(0)
-        if (fromIdx >= filtered.size) {
-            return newHomePageResponse(request.name, emptyList(), false)
-        }
+        if (fromIdx >= filtered.size) return newHomePageResponse(request.name, emptyList(), false)
         val toIdx = (fromIdx + perPage).coerceAtMost(filtered.size)
-        val pageItems = filtered.subList(fromIdx, toIdx).map { toSearchResponse(it) }
-        val hasNext = toIdx < filtered.size
-
-        return newHomePageResponse(request.name, pageItems, hasNext)
+        return newHomePageResponse(request.name, filtered.subList(fromIdx, toIdx).map { toSearchResponse(it) }, toIdx < filtered.size)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()
-        val all = fetchCatalog()
-        return all.filter { entry ->
+        return fetchCatalog().filter { entry ->
             entry.title.lowercase().contains(q) ||
                 entry.language.lowercase().contains(q) ||
                 entry.genres.any { it.lowercase().contains(q) }
@@ -336,15 +314,11 @@ class BlakiteProvider : MainAPI() {
     private fun extractQueryParam(url: String, param: String): String? {
         val qIndex = url.indexOf('?')
         if (qIndex < 0) return null
-        val queryStr = url.substring(qIndex + 1)
-        val pairs = queryStr.split("&")
-        for (p in pairs) {
+        val queryStr = url.substring(qIndex + 1).substringBefore('#')
+        for (p in queryStr.split("&")) {
             val eqIdx = p.indexOf('=')
-            if (eqIdx > 0) {
-                val k = p.substring(0, eqIdx)
-                if (k == param) {
-                    return p.substring(eqIdx + 1)
-                }
+            if (eqIdx > 0 && p.substring(0, eqIdx).equals(param, ignoreCase = true)) {
+                return p.substring(eqIdx + 1)
             }
         }
         return null
@@ -361,15 +335,12 @@ class BlakiteProvider : MainAPI() {
         val rScore = entry.ratingScore
 
         if (entry.categoryType == "Movie") {
-            val epData = "${entry.key}:Movie:1:1"
-            return newMovieLoadResponse(entry.title, url, TvType.Movie, epData) {
+            return newMovieLoadResponse(entry.title, url, TvType.Movie, "${entry.key}:Movie:1:1") {
                 posterUrl = entry.poster
                 backgroundPosterUrl = entry.backdrop
                 plot = entry.synopsis
                 year = entry.year
-                if (rScore != null) {
-                    score = Score.from10(rScore)
-                }
+                if (rScore != null) score = Score.from10(rScore)
                 tags = entry.genres
             }
         }
@@ -430,9 +401,7 @@ class BlakiteProvider : MainAPI() {
             backgroundPosterUrl = entry.backdrop
             plot = entry.synopsis
             year = entry.year
-            if (rScore != null) {
-                score = Score.from10(rScore)
-            }
+            if (rScore != null) score = Score.from10(rScore)
             tags = entry.genres
             addEpisodes(DubStatus.Subbed, episodes)
         }
@@ -464,48 +433,36 @@ class BlakiteProvider : MainAPI() {
     private fun sanitizeDataId(rawId: String?): String? {
         val cleaned = cleanText(rawId) ?: return null
         if (isBrokenOrTemplateUrl(cleaned)) return null
-        val decoded = try {
-            URLDecoder.decode(cleaned, "UTF-8")
-        } catch (_: Exception) {
-            cleaned
-        }
-        val trimmed = decoded.trim().trim('/')
-        if (trimmed.isEmpty() || isBrokenOrTemplateUrl(trimmed)) return null
-        return trimmed
+        val decoded = safeUrlDecode(cleaned).trim().trim('/')
+        if (decoded.isEmpty() || isBrokenOrTemplateUrl(decoded)) return null
+        return decoded
     }
 
-    private fun extractDataId(decodedText: String): String? {
-        val jsonMatch = Regex("\"dataId\"\\s*:\\s*\"([^\"]+)\"").find(decodedText)
-        if (jsonMatch != null) {
-            sanitizeDataId(jsonMatch.groupValues[1])?.let { return it }
-        }
-        val queryMatch = Regex("[?&]did=([^&\"'\\s]+)").find(decodedText)
-        if (queryMatch != null) {
-            sanitizeDataId(queryMatch.groupValues[1])?.let { return it }
-        }
-        val cdnMatch = Regex("rumble\\.cloud/video/([^?\"'\\s]+?)\\.(?:oaa|baa|caa|gaa|haa)\\.tar").find(decodedText)
-        if (cdnMatch != null) {
-            sanitizeDataId(cdnMatch.groupValues[1])?.let { return it }
-        }
+    private fun extractDataId(text: String): String? {
+        val jsonMatch = Regex("\"dataId\"\\s*:\\s*\"([^\"]+)\"").find(text)
+        if (jsonMatch != null) sanitizeDataId(jsonMatch.groupValues[1])?.let { return it }
+
+        val queryMatch = Regex("[?&]did=([^&\"'\\s]+)").find(text)
+        if (queryMatch != null) sanitizeDataId(queryMatch.groupValues[1])?.let { return it }
+
+        val cdnMatch = Regex("rumble\\.cloud/video/([^?\"'\\s]+?)\\.(?:oaa|baa|caa|gaa|haa)\\.tar").find(text)
+        if (cdnMatch != null) sanitizeDataId(cdnMatch.groupValues[1])?.let { return it }
+
         return null
     }
 
-    private fun buildRumbleChunklistStreams(decodedText: String): List<ExtractedStream> {
-        val dataId = extractDataId(decodedText) ?: return emptyList()
+    private fun buildRumbleChunklistStreams(sourceText: String): List<ExtractedStream> {
+        val decodedFull = safeUrlDecode(decodeEscapes(sourceText))
+        val dataId = extractDataId(sourceText) ?: extractDataId(decodedFull) ?: return emptyList()
         val streams = ArrayList<ExtractedStream>()
 
-        val rangesMatch = Regex("\"ranges\"\\s*:\\s*\"([^\"]+)\"").find(decodedText)
-        val rangesRaw = rangesMatch?.groupValues?.getOrNull(1)
-            ?: extractQueryParam(decodedText, "ranges")?.let {
-                try {
-                    URLDecoder.decode(it, "UTF-8")
-                } catch (_: Exception) {
-                    it
-                }
-            }
+        // Capture ranges from JSON or URL query parameter (handles %0A / %20 encoding)
+        val rangesRaw = Regex("\"ranges\"\\s*:\\s*\"([^\"]+)\"").find(decodedFull)?.groupValues?.getOrNull(1)
+            ?: Regex("[?&]ranges=([^&\"'\\s<>]+)").find(sourceText)?.groupValues?.getOrNull(1)?.let { safeUrlDecode(it) }
+            ?: Regex("[?&]ranges=([^&\"'\\s<>]+)").find(decodedFull)?.groupValues?.getOrNull(1)
 
         if (!rangesRaw.isNullOrBlank()) {
-            val lines = rangesRaw.split('\n', '\r')
+            val lines = rangesRaw.replace("\\n", "\n").split('\n', '\r')
             for (line in lines) {
                 val trimmed = line.trim()
                 if (trimmed.isEmpty()) continue
@@ -539,8 +496,7 @@ class BlakiteProvider : MainAPI() {
             val dataUrlAttr = extractAttr(block, "data-url")
                 ?: extractAttr(block, "data-src")
                 ?: extractAttr(block, "data-link")
-            val decodedUrl = dataUrlAttr?.let { decodeEscapes(it).trim() }
-            val validStreamUrl = validUrl(decodedUrl)
+            val validStreamUrl = validUrl(dataUrlAttr?.let { decodeEscapes(it).trim() })
 
             if (validStreamUrl != null) {
                 val rawLabel = extractInnerText(block, "quality-label")?.trim()
@@ -551,14 +507,13 @@ class BlakiteProvider : MainAPI() {
                     validStreamUrl.contains("chunklist", ignoreCase = true) ||
                     lowerBlock.contains("m3u8") ||
                     lowerBlock.contains("mpegurl")
-                val hasRange = validStreamUrl.contains("r_range=", ignoreCase = true)
                 result.add(
                     ExtractedStream(
                         label = qLabel,
                         url = validStreamUrl,
                         isM3u8 = isHls,
                         qualityInt = qInt,
-                        hasRange = hasRange
+                        hasRange = validStreamUrl.contains("r_range=", ignoreCase = true)
                     )
                 )
             }
@@ -589,16 +544,11 @@ class BlakiteProvider : MainAPI() {
                 var end = foundIdx + marker.length
                 while (end < normalized.length) {
                     val ch = normalized[end]
-                    if (ch.isWhitespace() || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == '\\') {
-                        break
-                    }
+                    if (ch.isWhitespace() || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == ')' || ch == '\\') break
                     end++
                 }
-                val candidate = normalized.substring(start, end).trimEnd(',', ';')
-                val safeCandidate = validUrl(candidate)
-                if (safeCandidate != null && !found.contains(safeCandidate)) {
-                    found.add(safeCandidate)
-                }
+                val safeCandidate = validUrl(normalized.substring(start, end).trimEnd(',', ';'))
+                if (safeCandidate != null && !found.contains(safeCandidate)) found.add(safeCandidate)
             }
             idx = foundIdx + marker.length
         }
@@ -618,9 +568,7 @@ class BlakiteProvider : MainAPI() {
             val rawSrc = (extractAttr(tagStr, "src") ?: extractAttr(tagStr, "data-src"))?.trim()
             val fullSrc = validUrl(rawSrc)
                 ?: if (rawSrc?.startsWith("/") == true) validUrl("$serverBase$rawSrc") else null
-            if (fullSrc != null && !found.contains(fullSrc)) {
-                found.add(fullSrc)
-            }
+            if (fullSrc != null && !found.contains(fullSrc)) found.add(fullSrc)
             pos = tagEnd + 1
         }
         return found
@@ -631,21 +579,38 @@ class BlakiteProvider : MainAPI() {
         if (isMovie) return entry.movieRid
         val sObj = entry.seasonsObj?.optJSONObject(seasonNum.toString())
             ?: entry.seasonsObj?.optJSONObject(seasonNum.toString().padStart(2, '0'))
-        val rawRid = sObj?.optJSONObject("rid")?.optString(epNum.toString())
-        return cleanText(rawRid)
+        return cleanText(sObj?.optJSONObject("rid")?.optString(epNum.toString()))
     }
 
-    private fun toSlug(title: String, isMovie: Boolean, seasonNum: Int, epNum: Int): String {
-        val baseSlug = title.lowercase()
-            .replace(Regex("[^a-z0-9]+"), "-")
-            .trim('-')
-        return if (isMovie) {
-            baseSlug
+    private fun toSlugPart(raw: String): String {
+        return raw.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+    }
+
+    private fun toSlugCandidates(entry: MediaEntry?, isMovie: Boolean, seasonNum: Int, epNum: Int): List<String> {
+        if (entry == null) return emptyList()
+        val baseSlug = toSlugPart(entry.title)
+        if (baseSlug.isEmpty()) return emptyList()
+
+        val langSlug = toSlugPart(entry.language)
+        val suffix = if (isMovie) {
+            "movie"
         } else {
             val sStr = seasonNum.toString().padStart(2, '0')
             val eStr = epNum.toString().padStart(2, '0')
-            "$baseSlug-s${sStr}-e${eStr}"
+            "s${sStr}-e${eStr}"
         }
+
+        val candidates = LinkedHashSet<String>()
+        if (langSlug.isNotEmpty()) {
+            candidates.add("$baseSlug-$langSlug-$suffix")
+            candidates.add("$baseSlug-$langSlug-dubbed-$suffix")
+        }
+        candidates.add("$baseSlug-hindi-dubbed-$suffix")
+        candidates.add("$baseSlug-english-dubbed-$suffix")
+        candidates.add("$baseSlug-$suffix")
+        if (isMovie) candidates.add(baseSlug)
+
+        return candidates.toList()
     }
 
     private fun collectDownloadPhpUrls(
@@ -657,17 +622,14 @@ class BlakiteProvider : MainAPI() {
         tmdbId: String?,
         rid: String?
     ): List<String> {
-        val urls = ArrayList<String>()
-        val titleSlug = entry?.let { toSlug(it.title, isMovie, seasonNum, epNum) }
+        val urls = LinkedHashSet<String>()
         val encKey = URLEncoder.encode(itemKey, "UTF-8")
 
-        if (titleSlug != null && titleSlug.isNotEmpty()) {
-            val encSlug = URLEncoder.encode(titleSlug, "UTF-8")
-            urls.add("$serverBase/download.php?slug=$encSlug")
+        for (slug in toSlugCandidates(entry, isMovie, seasonNum, epNum)) {
+            urls.add("$serverBase/download.php?slug=${URLEncoder.encode(slug, "UTF-8")}")
         }
         if (!rid.isNullOrBlank()) {
-            val encRid = URLEncoder.encode(rid, "UTF-8")
-            urls.add("$serverBase/download.php?rid=$encRid")
+            urls.add("$serverBase/download.php?rid=${URLEncoder.encode(rid, "UTF-8")}")
         }
         if (!tmdbId.isNullOrBlank()) {
             val encTmdb = URLEncoder.encode(tmdbId, "UTF-8")
@@ -688,7 +650,7 @@ class BlakiteProvider : MainAPI() {
             urls.add("$serverBase/download.php?id=$encKey&ep=$encEp")
             urls.add("$serverBase/download/$encKey/$encEp")
         }
-        return urls
+        return urls.toList()
     }
 
     private fun collectPlayerCandidates(
