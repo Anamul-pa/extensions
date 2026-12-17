@@ -719,14 +719,6 @@ class BlakiteProvider : MainAPI() {
         return candidates
     }
 
-    private fun originOf(url: String): String {
-        val schemeEnd = url.indexOf("://")
-        if (schemeEnd < 0) return serverBase
-        val hostStart = schemeEnd + 3
-        val slashIdx = url.indexOf('/', hostStart)
-        return if (slashIdx > hostStart) url.substring(0, slashIdx) else url
-    }
-
     private suspend fun emitStream(
         streamUrl: String,
         displayName: String,
@@ -748,14 +740,7 @@ class BlakiteProvider : MainAPI() {
             ) {
                 this.quality = qualityVal
                 this.referer = if (isRumble) "https://rumble.com/" else fallbackReferer
-                this.headers = if (isRumble) {
-                    rumbleHeaders
-                } else {
-                    mapOf(
-                        "Referer" to fallbackReferer,
-                        "Origin" to originOf(fallbackReferer)
-                    )
-                }
+                this.headers = if (isRumble) rumbleHeaders else mapOf("Referer" to fallbackReferer)
             }
         )
         return true
@@ -767,11 +752,11 @@ class BlakiteProvider : MainAPI() {
         seenUrls: HashSet<String>,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val decoded = decodeEscapes(rawPayload)
+        val combinedText = "$sourceUrl\n${decodeEscapes(rawPayload)}"
         var emitted = false
 
-        val buttonStreams = extractQualityButtons(decoded)
-        val rumbleRangeStreams = buildRumbleChunklistStreams(decoded)
+        val buttonStreams = extractQualityButtons(decodeEscapes(rawPayload))
+        val rumbleRangeStreams = buildRumbleChunklistStreams(combinedText)
         val combined = (buttonStreams + rumbleRangeStreams).sortedByDescending { it.hasRange }
 
         for (qs in combined) {
@@ -790,7 +775,7 @@ class BlakiteProvider : MainAPI() {
             }
         }
 
-        val hlsTokens = (extractUrlTokens(decoded, "chunklist.m3u8") + extractUrlTokens(decoded, ".m3u8")).distinct()
+        val hlsTokens = (extractUrlTokens(combinedText, "chunklist.m3u8") + extractUrlTokens(combinedText, ".m3u8")).distinct()
         for (mUrl in hlsTokens) {
             val (qLabel, qInt) = detectQualityAndLabelFromUrl(mUrl)
             if (emitStream(
@@ -807,7 +792,7 @@ class BlakiteProvider : MainAPI() {
             }
         }
 
-        for (mp4Url in extractUrlTokens(decoded, ".mp4")) {
+        for (mp4Url in extractUrlTokens(combinedText, ".mp4")) {
             if (emitStream(
                     streamUrl = mp4Url,
                     displayName = "$name (MP4)",
