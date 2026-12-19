@@ -1,26 +1,9 @@
-// use an integer for version numbers
 version = 1
 
 cloudstream {
-    // All of these properties are optional, you can safely remove them
-
     description = "Deadtoons & AniDisk anime, movies, and series provider"
     authors = listOf("Md Anamul")
-
-    /**
-     * Status int as the following:
-     * 0: Down
-     * 1: Ok
-     * 2: Slow
-     * 3: Beta only
-     */
     status = 1
-
-    tvTypes = listOf(
-        "Anime",
-        "TvSeries",
-        "Movie"
-    )
-
+    tvTypes = listOf("Anime", "TvSeries", "Movie")
     language = "hi"
 }
