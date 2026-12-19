@@ -385,6 +385,122 @@ class DeadToonsProvider : MainAPI() {
         return emitted
     }
 
+    private suspend fun processEarnVids(
+        embedUrl: String,
+        srvName: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        // Keep the working loadExtractor path first
+        if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
+
+        return try {
+            val html = app.get(
+                embedUrl,
+                headers = mapOf(
+                    "Referer" to "$aniDiskBase/",
+                    "Origin" to aniDiskBase,
+                    "User-Agent" to defaultHeaders["User-Agent"]!!
+                )
+            ).text
+            val seen = HashSet<String>()
+            var emitted = emitStreamsFromText(html, embedUrl, srvName, seen, callback)
+
+            if (!emitted) {
+                val iframeUrls = Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                    .findAll(html)
+                    .mapNotNull { toAbsoluteUrl(it.groupValues[1], embedUrl) }
+                    .distinct()
+                    .toList()
+                for (iframe in iframeUrls) {
+                    if (loadExtractor(iframe, embedUrl, subtitleCallback, callback)) emitted = true
+                }
+            }
+            emitted
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun processStreamHg(
+        embedUrl: String,
+        srvName: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        return try {
+            val html = app.get(
+                embedUrl,
+                headers = mapOf(
+                    "Referer" to "$aniDiskBase/",
+                    "Origin" to aniDiskBase,
+                    "User-Agent" to defaultHeaders["User-Agent"]!!
+                )
+            ).text
+
+            val seen = HashSet<String>()
+            var emitted = emitStreamsFromText(html, embedUrl, srvName, seen, callback)
+
+            val packedBlocks = Regex(
+                "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
+                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+            ).findAll(html)
+
+            for (blk in packedBlocks) {
+                val unpacked = try {
+                    getAndUnpack(blk.value)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!unpacked.isNullOrBlank()) {
+                    if (emitStreamsFromText(unpacked, embedUrl, srvName, seen, callback)) emitted = true
+                    val vttMatches = Regex("https?://[^\"'\\s<>]+\\.vtt[^\"'\\s<>]*", RegexOption.IGNORE_CASE)
+                        .findAll(unpacked)
+                    for (vtt in vttMatches) {
+                        subtitleCallback.invoke(
+                            SubtitleFile(
+                                lang = "English",
+                                url = vtt.value.replace("\\/", "/")
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Fallback: hanerix / stream URLs inside JS or packed array
+            if (!emitted) {
+                val extraMatches = Regex(
+                    "https?://[^\"'\\s<>]+/stream/[^\"'\\s<>]+master\\.m3u8[^\"'\\s<>]*",
+                    RegexOption.IGNORE_CASE
+                ).findAll(html.replace("\\/", "/"))
+                for (m in extraMatches) {
+                    val u = m.value.trim()
+                    if (seen.add(u)) {
+                        callback.invoke(
+                            newExtractorLink(
+                                source = name,
+                                name = "$name - $srvName",
+                                url = u,
+                                type = ExtractorLinkType.M3U8
+                            ) {
+                                this.quality = Qualities.Unknown.value
+                                this.referer = embedUrl
+                            }
+                        )
+                        emitted = true
+                    }
+                }
+            }
+
+            if (!emitted) {
+                emitted = loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)
+            }
+            emitted
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private suspend fun processServer(
         srvName: String,
         serverId: Int,
@@ -394,68 +510,14 @@ class DeadToonsProvider : MainAPI() {
         if (serverId <= 0) return false
         val embedUrl = resolveServerEmbedUrl(serverId) ?: return false
 
-        val headers = mapOf(
-            "Referer" to "$aniDiskBase/",
-            "Origin" to aniDiskBase,
-            "User-Agent" to defaultHeaders["User-Agent"]!!
-        )
-
-        var emitted = false
         val isStreamHg = embedUrl.contains("hgcloud.to", ignoreCase = true) ||
             srvName.contains("streamhg", ignoreCase = true)
 
-        if (!isStreamHg) {
-            if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) {
-                emitted = true
-            }
+        return if (isStreamHg) {
+            processStreamHg(embedUrl, srvName, subtitleCallback, callback)
+        } else {
+            processEarnVids(embedUrl, srvName, subtitleCallback, callback)
         }
-
-        if (!emitted) {
-            try {
-                val html = app.get(embedUrl, headers = headers).text
-                val seen = HashSet<String>()
-                if (emitStreamsFromText(html, embedUrl, srvName, seen, callback)) {
-                    emitted = true
-                }
-
-                val packedBlocks = Regex(
-                    "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
-                    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-                ).findAll(html)
-
-                for (blk in packedBlocks) {
-                    val unpacked = try {
-                        getAndUnpack(blk.value)
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (!unpacked.isNullOrBlank() && emitStreamsFromText(unpacked, embedUrl, srvName, seen, callback)) {
-                        emitted = true
-                    }
-                }
-
-                if (!emitted) {
-                    val iframeUrls = Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                        .findAll(html)
-                        .mapNotNull { toAbsoluteUrl(it.groupValues[1], embedUrl) }
-                        .distinct()
-                        .toList()
-
-                    for (iframe in iframeUrls) {
-                        if (loadExtractor(iframe, embedUrl, subtitleCallback, callback)) {
-                            emitted = true
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        if (!emitted && isStreamHg) {
-            emitted = loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)
-        }
-
-        return emitted
     }
 
     override suspend fun loadLinks(
