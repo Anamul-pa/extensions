@@ -23,11 +23,12 @@ class DeadToonsProvider : MainAPI() {
     )
 
     override val mainPage = mainPageOf(
-        "" to "Recently Updated",
-        "category/live-action" to "Live Action",
-        "category/eng-subbed" to "Eng Subbed",
+        "popular" to "Popular",
+        "ongoing" to "Ongoing Series",
+        "completed" to "Completed Series",
         "category/fan-dubbed" to "Fan Dubbed",
-        "genre/action" to "Action"
+        "language/hindi" to "Hindi Anime & Cartoons",
+        "" to "Trending Now"
     )
 
     private fun cleanText(raw: String?): String? {
@@ -77,43 +78,74 @@ class DeadToonsProvider : MainAPI() {
         val results = ArrayList<SearchResponse>()
         val seenUrls = HashSet<String>()
 
-        val cardRegex = Regex(
-            "<a[^>]+href=[\"'](/posts/[^\"']+)[\"'][^>]*>(.*?)</a>",
+        val liBlocks = Regex(
+            "<li[^>]*>(.*?)</li>",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-        )
+        ).findAll(html).map { it.groupValues[1] }.toList()
 
-        for (match in cardRegex.findAll(html)) {
-            val href = match.groupValues[1]
-            val inner = match.groupValues[2]
+        val blocks = if (liBlocks.isNotEmpty()) liBlocks else listOf(html)
+
+        for (block in blocks) {
+            val postLinks = Regex(
+                "href=[\"'](/posts/[^\"'?#]+)[\"']",
+                RegexOption.IGNORE_CASE
+            ).findAll(block).map { it.groupValues[1] }.distinct().toList()
+
+            if (postLinks.isEmpty()) continue
+            val href = postLinks.first()
             val fullUrl = toAbsoluteUrl(href) ?: continue
             if (!seenUrls.add(fullUrl)) continue
 
-            val poster = Regex("<img[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                .find(inner)?.groupValues?.getOrNull(1)
-                ?.let { toAbsoluteUrl(it) }
+            val poster = Regex(
+                "<img[^>]+src=[\"'](https?://media\\.deadbase\\.host[^\"']+|/[^\"']+)[\"']",
+                RegexOption.IGNORE_CASE
+            ).find(block)?.groupValues?.getOrNull(1)?.let { toAbsoluteUrl(it) }
 
-            val snippetEnd = (match.range.last + 1200).coerceAtMost(html.length)
-            val titleMatch = Regex("<h[1-4][^>]*>(.*?)</h[1-4]>", RegexOption.DOT_MATCHES_ALL)
-                .find(html.substring(match.range.first, snippetEnd))
-            val rawTitle = titleMatch?.groupValues?.getOrNull(1)
-                ?: Regex("alt=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(inner)?.groupValues?.getOrNull(1)
-            val title = cleanText(rawTitle) ?: continue
+            val hTitle = Regex("<h[1-4][^>]*>(.*?)</h[1-4]>", RegexOption.DOT_MATCHES_ALL)
+                .find(block)?.groupValues?.getOrNull(1)
+            val altTitle = Regex("alt=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)
+            val slugTitle = href.substringAfter("/posts/").replace("-", " ")
+            val title = cleanText(hTitle) ?: cleanText(altTitle) ?: cleanText(slugTitle) ?: continue
 
-            val isMovie = href.contains("movie", ignoreCase = true) || inner.contains(">Movie<", ignoreCase = true)
+            val rating = Regex("</svg>\\s*([0-9]+(?:\\.[0-9]+)?)\\s*</div>", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+
+            val isMovie = href.contains("movie", ignoreCase = true) ||
+                Regex(">\\s*Movie\\s*<", RegexOption.IGNORE_CASE).containsMatchIn(block)
+
             if (isMovie) {
                 results.add(
                     newMovieSearchResponse(title, fullUrl, TvType.Movie) {
                         posterUrl = poster
+                        if (rating != null) score = Score.from10(rating)
                     }
                 )
             } else {
                 results.add(
                     newAnimeSearchResponse(title, fullUrl, TvType.Anime) {
                         posterUrl = poster
+                        if (rating != null) score = Score.from10(rating)
                     }
                 )
             }
         }
+
+        if (results.isEmpty()) {
+            val linkRegex = Regex("href=[\"'](/posts/[^\"'?#]+)[\"']", RegexOption.IGNORE_CASE)
+            for (m in linkRegex.findAll(html)) {
+                val href = m.groupValues[1]
+                val fullUrl = toAbsoluteUrl(href) ?: continue
+                if (!seenUrls.add(fullUrl)) continue
+                val title = cleanText(href.substringAfter("/posts/").replace("-", " ")) ?: continue
+                val isMovie = href.contains("movie", ignoreCase = true)
+                results.add(
+                    if (isMovie) newMovieSearchResponse(title, fullUrl, TvType.Movie)
+                    else newAnimeSearchResponse(title, fullUrl, TvType.Anime)
+                )
+            }
+        }
+
         return results
     }
 
@@ -127,7 +159,7 @@ class DeadToonsProvider : MainAPI() {
 
         val html = app.get(url, headers = defaultHeaders).text
         val items = parsePostCards(html)
-        val hasNext = html.contains("page=${page + 1}", ignoreCase = true) || items.size >= 10
+        val hasNext = html.contains("page=${page + 1}", ignoreCase = true) || items.size >= 8
         return newHomePageResponse(
             listOf(HomePageList(request.name, items)),
             hasNext
@@ -138,9 +170,23 @@ class DeadToonsProvider : MainAPI() {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val encoded = URLEncoder.encode(q, "UTF-8")
-        val url = "$mainUrl/search?q=$encoded"
-        val html = app.get(url, headers = defaultHeaders).text
-        return parsePostCards(html)
+
+        val merged = LinkedHashMap<String, SearchResponse>()
+        for (p in 1..3) {
+            val url = if (p == 1) "$mainUrl/search?q=$encoded" else "$mainUrl/search?q=$encoded&page=$p"
+            val html = try {
+                app.get(url, headers = defaultHeaders).text
+            } catch (_: Exception) {
+                break
+            }
+            val pageItems = parsePostCards(html)
+            if (pageItems.isEmpty()) break
+            for (item in pageItems) {
+                merged.putIfAbsent(item.url, item)
+            }
+            if (!html.contains("page=${p + 1}", ignoreCase = true)) break
+        }
+        return merged.values.toList()
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -383,8 +429,23 @@ class DeadToonsProvider : MainAPI() {
         val embedUrl = resolveServerEmbedUrl(serverId) ?: return false
 
         var emitted = false
-        if (extractStreamsFromEmbed(embedUrl, srvName, subtitleCallback, callback)) emitted = true
-        if (!emitted && loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) emitted = true
+        when {
+            embedUrl.contains("hgcloud.to", ignoreCase = true) ||
+                srvName.contains("streamhg", ignoreCase = true) -> {
+                if (extractStreamsFromEmbed(embedUrl, srvName, subtitleCallback, callback)) emitted = true
+                if (!emitted && loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) emitted = true
+            }
+            embedUrl.contains("morencius.com", ignoreCase = true) ||
+                srvName.contains("earnvid", ignoreCase = true) ||
+                srvName.contains("abyss", ignoreCase = true) -> {
+                if (extractStreamsFromEmbed(embedUrl, srvName, subtitleCallback, callback)) emitted = true
+                if (!emitted && loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) emitted = true
+            }
+            else -> {
+                if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) emitted = true
+                if (!emitted && extractStreamsFromEmbed(embedUrl, srvName, subtitleCallback, callback)) emitted = true
+            }
+        }
         return emitted
     }
 
