@@ -257,7 +257,6 @@ class DeadToonsProvider : MainAPI() {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val srvName = obj.optString("name", "Server ${i + 1}").trim()
-                    if (srvName.contains("hydrax", ignoreCase = true)) continue
                     val id = obj.optInt("link_server_id", -1)
                     if (id > 0 && seenIds.add(id)) {
                         list.add(srvName to id)
@@ -274,6 +273,7 @@ class DeadToonsProvider : MainAPI() {
                 if (seenIds.add(id)) {
                     val label = when (id) {
                         2041014 -> "EarnVids"
+                        2041011 -> "Hydrax"
                         2041017 -> "StreamHG"
                         else -> "Server $id"
                     }
@@ -284,14 +284,16 @@ class DeadToonsProvider : MainAPI() {
 
         if (list.isEmpty()) {
             list.add("EarnVids" to 2041014)
+            list.add("Hydrax" to 2041011)
             list.add("StreamHG" to 2041017)
         }
 
         return list.sortedBy { (srvName, _) ->
             when {
                 srvName.contains("earnvid", ignoreCase = true) || srvName.contains("abyss", ignoreCase = true) -> 0
-                srvName.contains("streamhg", ignoreCase = true) -> 1
-                else -> 2
+                srvName.contains("hydrax", ignoreCase = true) -> 1
+                srvName.contains("streamhg", ignoreCase = true) -> 2
+                else -> 3
             }
         }
     }
@@ -391,7 +393,6 @@ class DeadToonsProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // Keep the working loadExtractor path first
         if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
 
         return try {
@@ -467,7 +468,6 @@ class DeadToonsProvider : MainAPI() {
                 }
             }
 
-            // Fallback: hanerix / stream URLs inside JS or packed array
             if (!emitted) {
                 val extraMatches = Regex(
                     "https?://[^\"'\\s<>]+/stream/[^\"'\\s<>]+master\\.m3u8[^\"'\\s<>]*",
@@ -501,6 +501,58 @@ class DeadToonsProvider : MainAPI() {
         }
     }
 
+    private suspend fun processHydrax(
+        embedUrl: String,
+        srvName: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
+
+        return try {
+            val html = app.get(
+                embedUrl,
+                headers = mapOf(
+                    "Referer" to "$aniDiskBase/",
+                    "Origin" to aniDiskBase,
+                    "User-Agent" to defaultHeaders["User-Agent"]!!
+                )
+            ).text
+            val seen = HashSet<String>()
+            var emitted = emitStreamsFromText(html, embedUrl, srvName, seen, callback)
+
+            val packedBlocks = Regex(
+                "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
+                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+            ).findAll(html)
+
+            for (blk in packedBlocks) {
+                val unpacked = try {
+                    getAndUnpack(blk.value)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!unpacked.isNullOrBlank() && emitStreamsFromText(unpacked, embedUrl, srvName, seen, callback)) {
+                    emitted = true
+                }
+            }
+
+            if (!emitted) {
+                val iframeUrls = Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                    .findAll(html)
+                    .mapNotNull { toAbsoluteUrl(it.groupValues[1], embedUrl) }
+                    .distinct()
+                    .toList()
+                for (iframe in iframeUrls) {
+                    if (loadExtractor(iframe, embedUrl, subtitleCallback, callback)) emitted = true
+                }
+            }
+            emitted
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private suspend fun processServer(
         srvName: String,
         serverId: Int,
@@ -512,11 +564,12 @@ class DeadToonsProvider : MainAPI() {
 
         val isStreamHg = embedUrl.contains("hgcloud.to", ignoreCase = true) ||
             srvName.contains("streamhg", ignoreCase = true)
+        val isHydrax = srvName.contains("hydrax", ignoreCase = true) || serverId == 2041011
 
-        return if (isStreamHg) {
-            processStreamHg(embedUrl, srvName, subtitleCallback, callback)
-        } else {
-            processEarnVids(embedUrl, srvName, subtitleCallback, callback)
+        return when {
+            isStreamHg -> processStreamHg(embedUrl, srvName, subtitleCallback, callback)
+            isHydrax -> processHydrax(embedUrl, srvName, subtitleCallback, callback)
+            else -> processEarnVids(embedUrl, srvName, subtitleCallback, callback)
         }
     }
 
