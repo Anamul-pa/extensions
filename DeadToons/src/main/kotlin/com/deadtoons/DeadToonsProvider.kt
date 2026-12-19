@@ -363,6 +363,92 @@ class DeadToonsProvider : MainAPI() {
         return emitted
     }
 
+    private suspend fun extractStreamHg(
+        embedUrl: String,
+        srvName: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        return try {
+            val html = app.get(
+                embedUrl,
+                headers = mapOf(
+                    "Referer" to "$aniDiskBase/",
+                    "Origin" to aniDiskBase,
+                    "User-Agent" to defaultHeaders["User-Agent"]!!
+                )
+            ).text
+
+            val seen = HashSet<String>()
+            var emitted = extractStreamsFromText(html, embedUrl, srvName, seen, callback)
+
+            val packedBlocks = Regex(
+                "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
+                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+            ).findAll(html)
+
+            for (blk in packedBlocks) {
+                val unpacked = try {
+                    getAndUnpack(blk.value)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!unpacked.isNullOrBlank()) {
+                    if (extractStreamsFromText(unpacked, embedUrl, srvName, seen, callback)) {
+                        emitted = true
+                    }
+                    val vttMatches = Regex("https?://[^\"'\\s<>]+\\.vtt[^\"'\\s<>]*", RegexOption.IGNORE_CASE)
+                        .findAll(unpacked)
+                    for (vtt in vttMatches) {
+                        subtitleCallback.invoke(
+                            SubtitleFile(
+                                lang = "English",
+                                url = vtt.value.replace("\\/", "/")
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (!emitted) {
+                val keyUrls = Regex(
+                    "(?:file|src|hls|url)\\s*[:=]\\s*[\"'](https?://[^\"'\\s<>]+(?:\\.m3u8|\\.mp4|/stream/)[^\"'\\s<>]*)[\"']",
+                    RegexOption.IGNORE_CASE
+                ).findAll(html)
+                for (m in keyUrls) {
+                    val u = m.groupValues[1].replace("\\/", "/")
+                    if (seen.add(u)) {
+                        val isHls = u.contains(".m3u8", ignoreCase = true)
+                        callback.invoke(
+                            newExtractorLink(
+                                source = name,
+                                name = "$name - $srvName",
+                                url = u,
+                                type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                            ) {
+                                this.quality = Qualities.Unknown.value
+                                this.referer = embedUrl
+                                this.headers = mapOf(
+                                    "Referer" to embedUrl,
+                                    "Origin" to extractOrigin(embedUrl),
+                                    "User-Agent" to defaultHeaders["User-Agent"]!!
+                                )
+                            }
+                        )
+                        emitted = true
+                    }
+                }
+            }
+
+            if (!emitted) {
+                emitted = loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)
+            }
+            emitted
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private suspend fun extractStreamsFromEmbed(
         embedUrl: String,
         srvName: String,
@@ -432,8 +518,7 @@ class DeadToonsProvider : MainAPI() {
         when {
             embedUrl.contains("hgcloud.to", ignoreCase = true) ||
                 srvName.contains("streamhg", ignoreCase = true) -> {
-                if (extractStreamsFromEmbed(embedUrl, srvName, subtitleCallback, callback)) emitted = true
-                if (!emitted && loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) emitted = true
+                if (extractStreamHg(embedUrl, srvName, subtitleCallback, callback)) emitted = true
             }
             embedUrl.contains("morencius.com", ignoreCase = true) ||
                 srvName.contains("earnvid", ignoreCase = true) ||
@@ -475,6 +560,7 @@ class DeadToonsProvider : MainAPI() {
                 for (i in 0 until servers.length()) {
                     val srv = servers.optJSONObject(i) ?: continue
                     val srvName = srv.optString("name", "Server ${i + 1}").trim()
+                    if (srvName.contains("hydrax", ignoreCase = true)) continue
                     val serverId = srv.optInt("link_server_id", -1)
                     if (serverId > 0 && seenIds.add(serverId)) {
                         orderedServers.add(srvName to serverId)
@@ -485,9 +571,8 @@ class DeadToonsProvider : MainAPI() {
             val sorted = orderedServers.sortedBy { (srvName, _) ->
                 when {
                     srvName.contains("earnvid", ignoreCase = true) || srvName.contains("abyss", ignoreCase = true) -> 0
-                    srvName.contains("hydrax", ignoreCase = true) -> 1
-                    srvName.contains("streamhg", ignoreCase = true) -> 2
-                    else -> 3
+                    srvName.contains("streamhg", ignoreCase = true) -> 1
+                    else -> 2
                 }
             }
 
