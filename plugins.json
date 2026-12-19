@@ -5,13 +5,8 @@
     "fileSize": 10000,
     "status": 1,
     "language": "en",
-    "authors": [
-      "Anamul"
-    ],
-    "tvTypes": [
-      "Movie",
-      "TvSeries"
-    ],
+    "authors": ["Anamul"],
+    "tvTypes": ["Movie", "TvSeries"],
     "version": 1,
     "internalName": "TMDBEmbedProvider",
     "description": "TMDB Embed API Movies and TV Series Provider",
@@ -24,17 +19,26 @@
     "fileSize": 10000,
     "status": 1,
     "language": "bn",
-    "authors": [
-      "Anamul"
-    ],
-    "tvTypes": [
-      "Movie",
-      "TvSeries"
-    ],
+    "authors": ["Anamul"],
+    "tvTypes": ["Movie", "TvSeries"],
     "version": 1,
     "internalName": "MovieLinkBdProvider",
     "description": "MovieLinkBD Movies and TV Series Provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MovieLinkBdProvider.cs3",
     "name": "MovieLinkBdProvider"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 19625,
+    "status": 1,
+    "language": "hi",
+    "authors": ["Md Anamul"],
+    "tvTypes": ["Anime", "TvSeries", "Movie"],
+    "version": 1,
+    "internalName": "DeadToons",
+    "description": "DeadToons anime, movies, and series provider",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/DeadToons.cs3",
+    "name": "DeadToons"
   }
 ]
