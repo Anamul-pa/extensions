@@ -53,6 +53,13 @@ class DeadToonsProvider : MainAPI() {
         }
     }
 
+    private fun isValidStreamUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("/embed/") || lower.contains("/e/")) return false
+        if (lower.contains("google.com") || lower.contains("cloudflare.com")) return false
+        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains("master.m3u8") || lower.contains("playlist.m3u8")
+    }
+
     private fun parsePostCards(html: String): List<SearchResponse> {
         val results = ArrayList<SearchResponse>()
         val seenUrls = HashSet<String>()
@@ -253,9 +260,50 @@ class DeadToonsProvider : MainAPI() {
         return null
     }
 
+    private fun extractStreamsFromText(
+        text: String,
+        embedUrl: String,
+        srvName: String,
+        seen: HashSet<String>,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        var emitted = false
+        val normalized = text.replace("\\/", "/").replace("\\u0026", "&")
+
+        val streamMatches = Regex(
+            "https?://[^\"'\\s<>\\\\]+\\.(?:m3u8|mp4)[^\"'\\s<>\\\\]*",
+            RegexOption.IGNORE_CASE
+        ).findAll(normalized)
+
+        for (m in streamMatches) {
+            val streamUrl = m.value.trim()
+            if (!isValidStreamUrl(streamUrl) || !seen.add(streamUrl)) continue
+            val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
+            callback.invoke(
+                newExtractorLink(
+                    source = name,
+                    name = "$name - $srvName",
+                    url = streamUrl,
+                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                ) {
+                    this.quality = Qualities.Unknown.value
+                    this.referer = embedUrl
+                    this.headers = mapOf(
+                        "Referer" to embedUrl,
+                        "Origin" to (toAbsoluteUrl("/", embedUrl) ?: embedUrl),
+                        "User-Agent" to defaultHeaders["User-Agent"]!!
+                    )
+                }
+            )
+            emitted = true
+        }
+        return emitted
+    }
+
     private suspend fun extractStreamsFromEmbed(
         embedUrl: String,
         srvName: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         return try {
@@ -268,30 +316,26 @@ class DeadToonsProvider : MainAPI() {
                 )
             ).text
 
-            var emitted = false
-            val m3u8Urls = Regex("https?://[^\"'\\s<>]+\\.m3u8[^\"'\\s<>]*", RegexOption.IGNORE_CASE)
-                .findAll(html)
-                .map { it.value.replace("\\/", "/") }
-                .distinct()
-                .toList()
+            val seen = HashSet<String>()
+            var emitted = extractStreamsFromText(html, embedUrl, srvName, seen, callback)
 
-            for (mUrl in m3u8Urls) {
-                callback.invoke(
-                    newExtractorLink(
-                        source = name,
-                        name = "$name - $srvName",
-                        url = mUrl,
-                        type = ExtractorLinkType.M3U8
-                    ) {
-                        this.quality = Qualities.Unknown.value
-                        this.referer = embedUrl
-                        this.headers = mapOf(
-                            "Referer" to embedUrl,
-                            "User-Agent" to defaultHeaders["User-Agent"]!!
-                        )
+            // Try packed JS / eval blocks (common in StreamHG / Hydrax embeds)
+            val packedBlocks = Regex(
+                "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
+                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+            ).findAll(html)
+
+            for (blk in packedBlocks) {
+                val unpacked = try {
+                    getAndUnpack(blk.value)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!unpacked.isNullOrBlank()) {
+                    if (extractStreamsFromText(unpacked, embedUrl, srvName, seen, callback)) {
+                        emitted = true
                     }
-                )
-                emitted = true
+                }
             }
 
             if (!emitted) {
@@ -302,7 +346,7 @@ class DeadToonsProvider : MainAPI() {
                     .toList()
 
                 for (iframe in iframeUrls) {
-                    if (loadExtractor(iframe, embedUrl, {}, callback)) {
+                    if (loadExtractor(iframe, embedUrl, subtitleCallback, callback)) {
                         emitted = true
                     }
                 }
@@ -325,26 +369,15 @@ class DeadToonsProvider : MainAPI() {
         val isPrimaryEarnVids = srvName.contains("earnvid", ignoreCase = true) ||
             srvName.contains("abyss", ignoreCase = true)
 
+        var emitted = false
         if (isPrimaryEarnVids) {
-            if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
-            if (extractStreamsFromEmbed(embedUrl, srvName, callback)) return true
+            if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) emitted = true
+            if (!emitted && extractStreamsFromEmbed(embedUrl, srvName, subtitleCallback, callback)) emitted = true
         } else {
-            if (extractStreamsFromEmbed(embedUrl, srvName, callback)) return true
-            if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
+            if (extractStreamsFromEmbed(embedUrl, srvName, subtitleCallback, callback)) emitted = true
+            if (!emitted && loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) emitted = true
         }
-
-        callback.invoke(
-            newExtractorLink(
-                source = name,
-                name = "$name - $srvName",
-                url = embedUrl,
-                type = ExtractorLinkType.M3U8
-            ) {
-                this.quality = Qualities.Unknown.value
-                this.referer = "$aniDiskBase/"
-            }
-        )
-        return true
+        return emitted
     }
 
     override suspend fun loadLinks(
@@ -380,7 +413,6 @@ class DeadToonsProvider : MainAPI() {
                 }
             }
 
-            // Keep working EarnVids/Abyss first, then Hydrax and StreamHG
             val sorted = orderedServers.sortedBy { (srvName, _) ->
                 when {
                     srvName.contains("earnvid", ignoreCase = true) || srvName.contains("abyss", ignoreCase = true) -> 0
