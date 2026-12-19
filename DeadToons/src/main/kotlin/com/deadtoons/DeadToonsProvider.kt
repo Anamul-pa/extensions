@@ -199,7 +199,36 @@ class DeadToonsProvider : MainAPI() {
         }
     }
 
-    private suspend fun resolveServerEmbedUrl(watchUrl: String, serverId: Int): String? {
+    private fun extractEmbedUrlFromJson(body: String): String? {
+        val trimmed = body.trim()
+        if (!trimmed.startsWith("{")) return null
+        val obj = try {
+            JSONObject(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+
+        val keys = listOf("embed_url", "embedUrl", "stream_url", "streamUrl", "iframe_url", "url", "link")
+        for (k in keys) {
+            val v = obj.optString(k, "").trim()
+            if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                return toAbsoluteUrl(v, aniDiskBase)
+            }
+        }
+
+        val dataObj = obj.optJSONObject("data")
+        if (dataObj != null) {
+            for (k in keys) {
+                val v = dataObj.optString(k, "").trim()
+                if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                    return toAbsoluteUrl(v, aniDiskBase)
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun resolveServerEmbedUrl(serverId: Int): String? {
         val candidates = listOf(
             "$deadbaseApiBase/api/v1/public/watch/$serverId/resolve",
             "$aniDiskBase/api/v1/public/watch/$serverId/resolve",
@@ -213,36 +242,39 @@ class DeadToonsProvider : MainAPI() {
                     headers = mapOf(
                         "Referer" to "$aniDiskBase/",
                         "Origin" to aniDiskBase,
+                        "Accept" to "application/json, text/plain, */*",
                         "User-Agent" to defaultHeaders["User-Agent"]!!
                     )
                 ).text
-                if (body.contains("embed_url")) {
-                    val obj = JSONObject(body)
-                    val embed = obj.optString("embed_url", "")
-                    if (embed.isNotBlank()) return toAbsoluteUrl(embed, aniDiskBase)
-                }
+                extractEmbedUrlFromJson(body)?.let { return it }
             } catch (_: Exception) {
             }
         }
         return null
     }
 
-    private suspend fun extractM3u8FromEmbed(embedUrl: String, srvName: String, callback: (ExtractorLink) -> Unit): Boolean {
+    private suspend fun extractStreamsFromEmbed(
+        embedUrl: String,
+        srvName: String,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
         return try {
             val html = app.get(
                 embedUrl,
                 headers = mapOf(
                     "Referer" to "$aniDiskBase/",
+                    "Origin" to aniDiskBase,
                     "User-Agent" to defaultHeaders["User-Agent"]!!
                 )
             ).text
+
+            var emitted = false
             val m3u8Urls = Regex("https?://[^\"'\\s<>]+\\.m3u8[^\"'\\s<>]*", RegexOption.IGNORE_CASE)
                 .findAll(html)
                 .map { it.value.replace("\\/", "/") }
                 .distinct()
                 .toList()
 
-            var emitted = false
             for (mUrl in m3u8Urls) {
                 callback.invoke(
                     newExtractorLink(
@@ -255,17 +287,64 @@ class DeadToonsProvider : MainAPI() {
                         this.referer = embedUrl
                         this.headers = mapOf(
                             "Referer" to embedUrl,
-                            "Origin" to toAbsoluteUrl("/", embedUrl).orEmpty(),
                             "User-Agent" to defaultHeaders["User-Agent"]!!
                         )
                     }
                 )
                 emitted = true
             }
+
+            if (!emitted) {
+                val iframeUrls = Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                    .findAll(html)
+                    .mapNotNull { toAbsoluteUrl(it.groupValues[1], embedUrl) }
+                    .distinct()
+                    .toList()
+
+                for (iframe in iframeUrls) {
+                    if (loadExtractor(iframe, embedUrl, {}, callback)) {
+                        emitted = true
+                    }
+                }
+            }
             emitted
         } catch (_: Exception) {
             false
         }
+    }
+
+    private suspend fun processServer(
+        srvName: String,
+        serverId: Int,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        if (serverId <= 0) return false
+        val embedUrl = resolveServerEmbedUrl(serverId) ?: return false
+
+        val isPrimaryEarnVids = srvName.contains("earnvid", ignoreCase = true) ||
+            srvName.contains("abyss", ignoreCase = true)
+
+        if (isPrimaryEarnVids) {
+            if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
+            if (extractStreamsFromEmbed(embedUrl, srvName, callback)) return true
+        } else {
+            if (extractStreamsFromEmbed(embedUrl, srvName, callback)) return true
+            if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
+        }
+
+        callback.invoke(
+            newExtractorLink(
+                source = name,
+                name = "$name - $srvName",
+                url = embedUrl,
+                type = ExtractorLinkType.M3U8
+            ) {
+                this.quality = Qualities.Unknown.value
+                this.referer = "$aniDiskBase/"
+            }
+        )
+        return true
     }
 
     override suspend fun loadLinks(
@@ -287,20 +366,33 @@ class DeadToonsProvider : MainAPI() {
             ).text
 
             val servers = extractServersJson(watchHtml)
+            val orderedServers = ArrayList<Pair<String, Int>>()
+            val seenIds = HashSet<Int>()
+
             if (servers != null) {
                 for (i in 0 until servers.length()) {
                     val srv = servers.optJSONObject(i) ?: continue
-                    val srvName = srv.optString("name", "Server ${i + 1}")
+                    val srvName = srv.optString("name", "Server ${i + 1}").trim()
                     val serverId = srv.optInt("link_server_id", -1)
-                    if (serverId <= 0) continue
-
-                    val embedUrl = resolveServerEmbedUrl(targetUrl, serverId) ?: continue
-                    val ok = loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)
-                    if (ok) {
-                        foundAny = true
-                    } else if (extractM3u8FromEmbed(embedUrl, srvName, callback)) {
-                        foundAny = true
+                    if (serverId > 0 && seenIds.add(serverId)) {
+                        orderedServers.add(srvName to serverId)
                     }
+                }
+            }
+
+            // Keep working EarnVids/Abyss first, then Hydrax and StreamHG
+            val sorted = orderedServers.sortedBy { (srvName, _) ->
+                when {
+                    srvName.contains("earnvid", ignoreCase = true) || srvName.contains("abyss", ignoreCase = true) -> 0
+                    srvName.contains("hydrax", ignoreCase = true) -> 1
+                    srvName.contains("streamhg", ignoreCase = true) -> 2
+                    else -> 3
+                }
+            }
+
+            for ((srvName, serverId) in sorted) {
+                if (processServer(srvName, serverId, subtitleCallback, callback)) {
+                    foundAny = true
                 }
             }
         }
