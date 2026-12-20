@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 import java.net.URLEncoder
 
 class DeadToonsProvider : MainAPI() {
@@ -51,6 +52,15 @@ class DeadToonsProvider : MainAPI() {
             t.startsWith("//") -> "https:$t"
             t.startsWith("/") -> "$base$t"
             else -> "$base/$t"
+        }
+    }
+
+    private fun extractOrigin(url: String): String {
+        return try {
+            val uri = URI(url)
+            if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}" else aniDiskBase
+        } catch (_: Exception) {
+            aniDiskBase
         }
     }
 
@@ -352,201 +362,147 @@ class DeadToonsProvider : MainAPI() {
         return null
     }
 
-    private suspend fun emitStreamsFromText(
-        text: String,
+    private suspend fun extractFromEmbedPage(
         embedUrl: String,
+        sourceName: String,
         srvName: String,
-        seen: HashSet<String>,
-        callback: (ExtractorLink) -> Unit
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+        preferDirectM3u8: Boolean
     ): Boolean {
-        var emitted = false
-        val normalized = text.replace("\\/", "/").replace("\\u0026", "&")
-
-        val streamMatches = Regex(
-            "https?://[^\"'\\s<>\\\\]+\\.(?:m3u8|mp4)[^\"'\\s<>\\\\]*",
-            RegexOption.IGNORE_CASE
-        ).findAll(normalized)
-
-        for (m in streamMatches) {
-            val streamUrl = m.value.trim()
-            if (!isValidStreamUrl(streamUrl) || !seen.add(streamUrl)) continue
-            val isHls = streamUrl.contains(".m3u8", ignoreCase = true)
-            callback.invoke(
-                newExtractorLink(
-                    source = name,
-                    name = "$name - $srvName",
-                    url = streamUrl,
-                    type = if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
-                ) {
-                    this.quality = Qualities.Unknown.value
-                    this.referer = embedUrl
-                }
+        return try {
+            val res = app.get(
+                embedUrl,
+                headers = mapOf(
+                    "Referer" to "$aniDiskBase/",
+                    "Origin" to aniDiskBase,
+                    "User-Agent" to defaultHeaders["User-Agent"]!!
+                )
             )
-            emitted = true
-        }
-        return emitted
-    }
-
-    private suspend fun processEarnVids(
-        embedUrl: String,
-        srvName: String,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
-        if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
-
-        return try {
-            val html = app.get(
-                embedUrl,
-                headers = mapOf(
-                    "Referer" to "$aniDiskBase/",
-                    "Origin" to aniDiskBase,
-                    "User-Agent" to defaultHeaders["User-Agent"]!!
-                )
-            ).text
-            val seen = HashSet<String>()
-            var emitted = emitStreamsFromText(html, embedUrl, srvName, seen, callback)
-
-            if (!emitted) {
-                val iframeUrls = Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                    .findAll(html)
-                    .mapNotNull { toAbsoluteUrl(it.groupValues[1], embedUrl) }
-                    .distinct()
-                    .toList()
-                for (iframe in iframeUrls) {
-                    if (loadExtractor(iframe, embedUrl, subtitleCallback, callback)) emitted = true
-                }
-            }
-            emitted
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private suspend fun processStreamHg(
-        embedUrl: String,
-        srvName: String,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
-        return try {
-            val html = app.get(
-                embedUrl,
-                headers = mapOf(
-                    "Referer" to "$aniDiskBase/",
-                    "Origin" to aniDiskBase,
-                    "User-Agent" to defaultHeaders["User-Agent"]!!
-                )
-            ).text
+            val finalUrl = res.url.ifBlank { embedUrl }
+            val finalOrigin = extractOrigin(finalUrl)
+            val html = res.text
 
             val seen = HashSet<String>()
-            var emitted = emitStreamsFromText(html, embedUrl, srvName, seen, callback)
+            var emitted = false
 
-            val packedBlocks = Regex(
-                "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
-                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-            ).findAll(html)
-
-            for (blk in packedBlocks) {
-                val unpacked = try {
-                    getAndUnpack(blk.value)
-                } catch (_: Exception) {
-                    null
-                }
-                if (!unpacked.isNullOrBlank()) {
-                    if (emitStreamsFromText(unpacked, embedUrl, srvName, seen, callback)) emitted = true
-                    val vttMatches = Regex("https?://[^\"'\\s<>]+\\.vtt[^\"'\\s<>]*", RegexOption.IGNORE_CASE)
-                        .findAll(unpacked)
-                    for (vtt in vttMatches) {
-                        subtitleCallback.invoke(
-                            SubtitleFile(
-                                lang = "English",
-                                url = vtt.value.replace("\\/", "/")
-                            )
-                        )
+            val normalized = html.replace("\\/", "/").replace("\\u0026", "&")
+            val blobs = ArrayList<String>().apply {
+                add(normalized)
+                val packed = Regex(
+                    "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
+                    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+                ).findAll(normalized)
+                for (blk in packed) {
+                    val unpacked = try {
+                        getAndUnpack(blk.value)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (!unpacked.isNullOrBlank()) {
+                        add(unpacked.replace("\\/", "/").replace("\\u0026", "&"))
                     }
                 }
             }
 
-            if (!emitted) {
-                val extraMatches = Regex(
-                    "https?://[^\"'\\s<>]+/stream/[^\"'\\s<>]+master\\.m3u8[^\"'\\s<>]*",
+            val streamHeaders = mapOf(
+                "Referer" to "$finalOrigin/",
+                "Origin" to finalOrigin,
+                "User-Agent" to defaultHeaders["User-Agent"]!!
+            )
+
+            for (blob in blobs) {
+                val urls = Regex(
+                    "https?://[^\"'\\s<>\\\\]+(?:master\\.m3u8|\\.m3u8|\\.mp4)[^\"'\\s<>\\\\]*",
                     RegexOption.IGNORE_CASE
-                ).findAll(html.replace("\\/", "/"))
-                for (m in extraMatches) {
-                    val u = m.value.trim()
-                    if (seen.add(u)) {
+                ).findAll(blob)
+                    .map { it.value.trim() }
+                    .filter { isValidStreamUrl(it) && seen.add(it) }
+                    .toList()
+
+                for (u in urls) {
+                    val isHls = u.contains(".m3u8", ignoreCase = true)
+                    if (isHls) {
+                        val generated = try {
+                            M3u8Helper.generateM3u8(
+                                source = sourceName,
+                                streamUrl = u,
+                                referer = "$finalOrigin/",
+                                headers = streamHeaders
+                            )
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        if (generated.isNotEmpty()) {
+                            generated.forEach { link ->
+                                callback.invoke(
+                                    newExtractorLink(
+                                        source = sourceName,
+                                        name = "$sourceName - ${link.name}",
+                                        url = link.url,
+                                        type = ExtractorLinkType.M3U8
+                                    ) {
+                                        this.quality = link.quality
+                                        this.referer = "$finalOrigin/"
+                                    }
+                                )
+                                emitted = true
+                            }
+                        } else {
+                            callback.invoke(
+                                newExtractorLink(
+                                    source = sourceName,
+                                    name = "$sourceName - $srvName",
+                                    url = u,
+                                    type = ExtractorLinkType.M3U8
+                                ) {
+                                    this.quality = Qualities.Unknown.value
+                                    this.referer = "$finalOrigin/"
+                                }
+                            )
+                            emitted = true
+                        }
+                    } else {
                         callback.invoke(
                             newExtractorLink(
-                                source = name,
-                                name = "$name - $srvName",
+                                source = sourceName,
+                                name = "$sourceName - $srvName",
                                 url = u,
-                                type = ExtractorLinkType.M3U8
+                                type = ExtractorLinkType.VIDEO
                             ) {
                                 this.quality = Qualities.Unknown.value
-                                this.referer = embedUrl
+                                this.referer = "$finalOrigin/"
                             }
                         )
                         emitted = true
                     }
                 }
-            }
 
-            if (!emitted) {
-                emitted = loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)
-            }
-            emitted
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private suspend fun processHydrax(
-        embedUrl: String,
-        srvName: String,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
-        if (loadExtractor(embedUrl, "$aniDiskBase/", subtitleCallback, callback)) return true
-
-        return try {
-            val html = app.get(
-                embedUrl,
-                headers = mapOf(
-                    "Referer" to "$aniDiskBase/",
-                    "Origin" to aniDiskBase,
-                    "User-Agent" to defaultHeaders["User-Agent"]!!
-                )
-            ).text
-            val seen = HashSet<String>()
-            var emitted = emitStreamsFromText(html, embedUrl, srvName, seen, callback)
-
-            val packedBlocks = Regex(
-                "eval\\(function\\(p,a,c,k,e,[dr]\\).*?\\)\\)",
-                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-            ).findAll(html)
-
-            for (blk in packedBlocks) {
-                val unpacked = try {
-                    getAndUnpack(blk.value)
-                } catch (_: Exception) {
-                    null
-                }
-                if (!unpacked.isNullOrBlank() && emitStreamsFromText(unpacked, embedUrl, srvName, seen, callback)) {
-                    emitted = true
+                val vttUrls = Regex("https?://[^\"'\\s<>\\\\]+\\.vtt[^\"'\\s<>\\\\]*", RegexOption.IGNORE_CASE)
+                    .findAll(blob)
+                    .map { it.value.trim() }
+                    .distinct()
+                    .toList()
+                for (vtt in vttUrls) {
+                    subtitleCallback.invoke(SubtitleFile(lang = "English", url = vtt))
                 }
             }
 
             if (!emitted) {
+                emitted = loadExtractor(finalUrl, "$finalOrigin/", subtitleCallback, callback)
+            }
+
+            if (!emitted && !preferDirectM3u8) {
                 val iframeUrls = Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
                     .findAll(html)
-                    .mapNotNull { toAbsoluteUrl(it.groupValues[1], embedUrl) }
+                    .mapNotNull { toAbsoluteUrl(it.groupValues[1], finalUrl) }
                     .distinct()
                     .toList()
                 for (iframe in iframeUrls) {
-                    if (loadExtractor(iframe, embedUrl, subtitleCallback, callback)) emitted = true
+                    if (loadExtractor(iframe, finalUrl, subtitleCallback, callback)) emitted = true
                 }
             }
+
             emitted
         } catch (_: Exception) {
             false
@@ -563,13 +519,35 @@ class DeadToonsProvider : MainAPI() {
         val embedUrl = resolveServerEmbedUrl(serverId) ?: return false
 
         val isStreamHg = embedUrl.contains("hgcloud.to", ignoreCase = true) ||
+            embedUrl.contains("vibuxer.com", ignoreCase = true) ||
             srvName.contains("streamhg", ignoreCase = true)
         val isHydrax = srvName.contains("hydrax", ignoreCase = true) || serverId == 2041011
 
         return when {
-            isStreamHg -> processStreamHg(embedUrl, srvName, subtitleCallback, callback)
-            isHydrax -> processHydrax(embedUrl, srvName, subtitleCallback, callback)
-            else -> processEarnVids(embedUrl, srvName, subtitleCallback, callback)
+            isStreamHg -> extractFromEmbedPage(
+                embedUrl = embedUrl,
+                sourceName = "StreamHG",
+                srvName = srvName,
+                subtitleCallback = subtitleCallback,
+                callback = callback,
+                preferDirectM3u8 = true
+            )
+            isHydrax -> extractFromEmbedPage(
+                embedUrl = embedUrl,
+                sourceName = "Hydrax",
+                srvName = srvName,
+                subtitleCallback = subtitleCallback,
+                callback = callback,
+                preferDirectM3u8 = false
+            )
+            else -> extractFromEmbedPage(
+                embedUrl = embedUrl,
+                sourceName = "EarnVids",
+                srvName = srvName,
+                subtitleCallback = subtitleCallback,
+                callback = callback,
+                preferDirectM3u8 = true
+            )
         }
     }
 
