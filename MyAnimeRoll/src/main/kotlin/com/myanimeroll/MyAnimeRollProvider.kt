@@ -1,6 +1,5 @@
 package com.myanimeroll
 
-import android.util.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.*
@@ -156,8 +155,6 @@ class MyAnimeRollProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        Log.e("MAR_DEBUG", "loadLinks START data=$data")
-
         val res = try {
             app.get(
                 data,
@@ -165,14 +162,11 @@ class MyAnimeRollProvider : MainAPI() {
                 interceptor = cfKiller,
                 timeout = 30
             )
-        } catch (e: Exception) {
-            Log.e("MAR_DEBUG", "Gateway fetch FAILED: ${e.javaClass.simpleName}: ${e.message}")
+        } catch (_: Exception) {
             return false
         }
 
         val fullHtml = res.text
-        Log.e("MAR_DEBUG", "Gateway HTTP=${res.code} len=${fullHtml.length}")
-
         val doc = res.document
         val epParam = Regex("[?&]ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)
         val epContainer = if (epParam != null) {
@@ -221,8 +215,6 @@ class MyAnimeRollProvider : MainAPI() {
             hubTargets.putAll(extractHubUrls(fullHtml))
         }
 
-        Log.e("MAR_DEBUG", "hubTargets count=${hubTargets.size} keys=${hubTargets.keys}")
-
         val found = AtomicBoolean(false)
         val emitted = Collections.synchronizedSet(HashSet<String>())
 
@@ -236,7 +228,6 @@ class MyAnimeRollProvider : MainAPI() {
                 qualityStr.contains("480") -> Qualities.P480.value
                 else -> Qualities.Unknown.value
             }
-            Log.e("MAR_DEBUG", "EMIT [$label][$qualityStr] -> $clean")
             callback.invoke(
                 newExtractorLink(
                     source = name,
@@ -256,14 +247,12 @@ class MyAnimeRollProvider : MainAPI() {
             try {
                 val encoded = URLEncoder.encode(hubUrl, "UTF-8")
                 val apiUrl = "$gatewayBase/hub/hubcloud.php?url=$encoded"
-                val apiRes = app.get(
+                val apiText = app.get(
                     apiUrl,
                     headers = mapOf("Referer" to data),
                     interceptor = cfKiller,
                     timeout = 30
-                )
-                val apiText = apiRes.text.trim()
-                Log.e("MAR_DEBUG", "hubcloud.php HTTP=${apiRes.code} body=${apiText.take(200)}")
+                ).text.trim()
 
                 val jsonStart = apiText.indexOf('{')
                 if (jsonStart >= 0) {
@@ -307,8 +296,7 @@ class MyAnimeRollProvider : MainAPI() {
                         }
                     }
                 }
-            } catch (e: Exception) {
-                Log.e("MAR_DEBUG", "hubcloud.php FAILED for $hubUrl: ${e.javaClass.simpleName}: ${e.message}")
+            } catch (_: Exception) {
             }
 
             if (!resolved) {
@@ -316,13 +304,11 @@ class MyAnimeRollProvider : MainAPI() {
                     if (loadExtractor(hubUrl, data, subtitleCallback, callback)) {
                         found.set(true)
                     }
-                } catch (e: Exception) {
-                    Log.e("MAR_DEBUG", "loadExtractor FAILED for $hubUrl: ${e.message}")
+                } catch (_: Exception) {
                 }
             }
         }
 
-        Log.e("MAR_DEBUG", "loadLinks END found=${found.get()}")
         return found.get()
     }
 }
