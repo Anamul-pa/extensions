@@ -14,6 +14,7 @@ class MyAnimeRollProvider : MainAPI() {
     override val hasQuickSearch = false
     override val supportedTypes = setOf(TvType.Anime, TvType.TvSeries, TvType.Movie)
 
+    private val gatewayBase = "https://love.myanimeroll.in"
     private val defaultHeaders = mapOf(
         "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Referer" to "$mainUrl/"
@@ -228,22 +229,36 @@ class MyAnimeRollProvider : MainAPI() {
             gatewayHtml
         }
 
-        val candidates = LinkedHashSet<String>()
+        val hubTargets = LinkedHashSet<String>()
+        val otherCandidates = LinkedHashSet<String>()
+
         Regex("data-mar-original=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-            .findAll(scopeHtml).forEach { candidates.add(it.groupValues[1].trim()) }
+            .findAll(scopeHtml).forEach { hubTargets.add(it.groupValues[1].trim()) }
 
         Regex(
-            "href=[\"'](https?://(?:love\\.myanimeroll\\.in/hub/drive|hubcloud\\.[^\"'/]+/drive|gdflix\\.[^\"'/]+/file|fpgo\\.[^\"'/]+/file|dood[^\"'/]*/[ed]/[^\"']+)[^\"']*)[\"']",
+            "href=[\"'](https?://love\\.myanimeroll\\.in/hub/(?:drive|video)/[^\"']+)[\"']",
             RegexOption.IGNORE_CASE
-        ).findAll(scopeHtml).forEach { candidates.add(it.groupValues[1].trim()) }
+        ).findAll(scopeHtml).forEach { m ->
+            val raw = m.groupValues[1].trim()
+            val mode = if (raw.contains("/hub/video/")) "video" else "drive"
+            val slug = raw.substringAfterLast("/").substringBefore("?")
+            if (slug.isNotBlank()) {
+                hubTargets.add("https://hubcloud.ist/$mode/$slug")
+            }
+        }
+
+        Regex(
+            "href=[\"'](https?://(?:gdflix\\.[^\"'/]+/file|fpgo\\.[^\"'/]+/file|dood[^\"'/]*/[ed]/[^\"']+)[^\"']*)[\"']",
+            RegexOption.IGNORE_CASE
+        ).findAll(scopeHtml).forEach { otherCandidates.add(it.groupValues[1].trim()) }
 
         var found = false
-        val emittedUrls = HashSet<String>()
-        val visitedPages = HashSet<String>()
+        val emitted = HashSet<String>()
+        val visited = HashSet<String>()
 
         suspend fun emitVideo(url: String, label: String, referer: String) {
             val clean = url.replace("\\/", "/").replace("&amp;", "&").trim()
-            if (!isDirectMediaUrl(clean) || !emittedUrls.add(clean)) return
+            if (!isDirectMediaUrl(clean) || !emitted.add(clean)) return
             val isM3u8 = clean.contains(".m3u8", ignoreCase = true)
             callback.invoke(
                 newExtractorLink(
@@ -260,13 +275,12 @@ class MyAnimeRollProvider : MainAPI() {
         }
 
         suspend fun processGdFlix(gdUrl: String, referer: String) {
-            if (!visitedPages.add(gdUrl)) return
+            if (!visited.add(gdUrl)) return
             val res = app.get(gdUrl, headers = mapOf("User-Agent" to defaultHeaders["User-Agent"]!!, "Referer" to referer))
             val finalUrl = res.url.ifBlank { gdUrl }
             val origin = extractOrigin(finalUrl, "https://new12.gdflix.io")
             val gdHtml = res.text
 
-            // 1) /cloud/... quick download link
             Regex("href=[\"'](/cloud/[^\"']+)[\"']", RegexOption.IGNORE_CASE)
                 .findAll(gdHtml)
                 .mapNotNull { toAbsoluteUrl(it.groupValues[1], origin) }
@@ -282,7 +296,6 @@ class MyAnimeRollProvider : MainAPI() {
                     }
                 }
 
-            // 2) GoFile / Multiup mirrors
             Regex("href=[\"'](https?://validate\\.multiup2\\.workers\\.dev/[^\"']+)[\"']", RegexOption.IGNORE_CASE)
                 .findAll(gdHtml)
                 .map { it.groupValues[1].replace("&amp;", "&") }
@@ -294,7 +307,6 @@ class MyAnimeRollProvider : MainAPI() {
                     }
                 }
 
-            // 3) Dynamic POST fallback using key from page
             val key = Regex("formData\\.append\\(\"key\",\\s*\"([^\"]+)\"\\)").find(gdHtml)?.groupValues?.getOrNull(1)
             if (!key.isNullOrBlank()) {
                 val path = try { URI(finalUrl).rawPath } catch (_: Exception) { "" }
@@ -330,7 +342,7 @@ class MyAnimeRollProvider : MainAPI() {
         }
 
         suspend fun processDood(doodUrl: String, referer: String) {
-            if (!visitedPages.add(doodUrl)) return
+            if (!visited.add(doodUrl)) return
             val res = app.get(doodUrl, headers = mapOf("User-Agent" to defaultHeaders["User-Agent"]!!, "Referer" to referer))
             val finalUrl = res.url.ifBlank { doodUrl }
             val origin = extractOrigin(finalUrl, "https://doodstream.com")
@@ -350,50 +362,45 @@ class MyAnimeRollProvider : MainAPI() {
                 }
         }
 
-        for (rawUrl in candidates) {
+        for (hubUrl in hubTargets) {
+            if (hubUrl.contains("mega.nz", ignoreCase = true) || !visited.add(hubUrl)) continue
             try {
-                if (rawUrl.contains("mega.nz", ignoreCase = true)) continue
+                val encoded = URLEncoder.encode(hubUrl, "UTF-8")
+                val apiJson = app.get(
+                    "$gatewayBase/hub/hubcloud.php?url=$encoded",
+                    headers = mapOf(
+                        "User-Agent" to defaultHeaders["User-Agent"]!!,
+                        "Referer" to data,
+                        "Accept" to "application/json, text/plain, */*"
+                    )
+                ).text
 
-                val target = if (rawUrl.contains("love.myanimeroll.in/hub/drive/")) {
-                    "https://hubcloud.mov/drive/" + rawUrl.substringAfter("/hub/drive/")
-                } else {
-                    rawUrl
+                val serverLinks = Regex("\"link\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                    .findAll(apiJson)
+                    .map { it.groupValues[1].replace("\\/", "/").trim() }
+                    .distinct()
+                    .toList()
+
+                for (srvLink in serverLinks) {
+                    val lower = srvLink.lowercase()
+                    if (lower.contains("t.me/") || lower.contains("telegram")) continue
+                    if (isDirectMediaUrl(srvLink)) {
+                        emitVideo(srvLink, "HubCloud", "$gatewayBase/")
+                    } else if (loadExtractor(srvLink, "$gatewayBase/", subtitleCallback, callback)) {
+                        found = true
+                    }
                 }
+            } catch (_: Exception) {
+            }
+        }
 
+        for (rawUrl in otherCandidates) {
+            if (rawUrl.contains("mega.nz", ignoreCase = true)) continue
+            try {
                 when {
-                    target.contains("gdflix", ignoreCase = true) -> processGdFlix(target, data)
-                    target.contains("dood", ignoreCase = true) -> processDood(target, data)
-                    target.contains("hubcloud", ignoreCase = true) -> {
-                        if (!visitedPages.add(target)) continue
-                        val res = app.get(target, headers = mapOf("User-Agent" to defaultHeaders["User-Agent"]!!, "Referer" to data))
-                        val hubHtml = res.text
-                        val finalHubUrl = res.url.ifBlank { target }
-
-                        Regex("https?://[^\"'\\s<>]+\\.(?:mp4|mkv|m3u8)[^\"'\\s<>]*", RegexOption.IGNORE_CASE)
-                            .findAll(hubHtml)
-                            .forEach { emitVideo(it.value, "HubCloud", finalHubUrl) }
-
-                        val subLinks = Regex(
-                            "href=[\"'](https?://[^\"']*(?:gdflix|dood|pixel|gofile)[^\"']*)[\"']",
-                            RegexOption.IGNORE_CASE
-                        ).findAll(hubHtml)
-                            .map { it.groupValues[1].replace("&amp;", "&") }
-                            .distinct()
-                            .toList()
-
-                        for (sub in subLinks) {
-                            when {
-                                sub.contains("gdflix", true) -> processGdFlix(sub, finalHubUrl)
-                                sub.contains("dood", true) -> processDood(sub, finalHubUrl)
-                                else -> if (loadExtractor(sub, finalHubUrl, subtitleCallback, callback)) found = true
-                            }
-                        }
-
-                        if (loadExtractor(finalHubUrl, data, subtitleCallback, callback)) found = true
-                    }
-                    else -> {
-                        if (loadExtractor(target, data, subtitleCallback, callback)) found = true
-                    }
+                    rawUrl.contains("gdflix", ignoreCase = true) -> processGdFlix(rawUrl, data)
+                    rawUrl.contains("dood", ignoreCase = true) -> processDood(rawUrl, data)
+                    else -> if (loadExtractor(rawUrl, data, subtitleCallback, callback)) found = true
                 }
             } catch (_: Exception) {
             }
@@ -402,3 +409,4 @@ class MyAnimeRollProvider : MainAPI() {
         return found
     }
 }
+```[cite: 7, 8, 9, 10, 11, 12]
