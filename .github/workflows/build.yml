@@ -38,7 +38,8 @@ jobs:
             if ./gradlew --no-configuration-cache \
               :TMDBEmbedProvider:make \
               :MovieLinkBdProvider:make \
-              :DeadToons:make; then
+              :DeadToons:make \
+              :MyAnimeRoll:make; then
               break
             fi
 
@@ -72,6 +73,7 @@ jobs:
           cp -f TMDBEmbedProvider/build/*.cs3 temp_builds/
           cp -f MovieLinkBdProvider/build/*.cs3 temp_builds/
           cp -f DeadToons/build/*.cs3 temp_builds/
+          cp -f MyAnimeRoll/build/*.cs3 temp_builds/
 
           cp -f plugins.json temp_builds/plugins.json
 
