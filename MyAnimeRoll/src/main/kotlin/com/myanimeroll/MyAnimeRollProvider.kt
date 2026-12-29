@@ -4,6 +4,8 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MyAnimeRollProvider : MainAPI() {
     override var mainUrl = "https://myanimeroll.in"
@@ -35,75 +37,6 @@ class MyAnimeRollProvider : MainAPI() {
         "category/romance/" to "Romance"
     )
 
-    private fun cleanText(raw: String?): String? {
-        if (raw == null) return null
-        val t = raw
-            .replace("&amp;", "&")
-            .replace("&#8217;", "'")
-            .replace("&#038;", "&")
-            .replace("&quot;", "\"")
-            .replace(Regex("<[^>]+>"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        return if (t.isEmpty()) null else t
-    }
-
-    private fun toAbsoluteUrl(raw: String?, base: String = mainUrl): String? {
-        val t = raw?.replace("\\/", "/")?.replace("&amp;", "&")?.trim() ?: return null
-        if (t.isEmpty()) return null
-        return when {
-            t.startsWith("https://") || t.startsWith("http://") -> t
-            t.startsWith("//") -> "https:$t"
-            t.startsWith("/") -> "$base$t"
-            else -> "$base/$t"
-        }
-    }
-
-    private fun parseCards(html: String): List<SearchResponse> {
-        val results = ArrayList<SearchResponse>()
-        val seen = HashSet<String>()
-
-        val cardRegex = Regex(
-            "<div class=\"post-card\"[^>]*>(.*?)</div>\\s*</div>",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
-        )
-
-        for (m in cardRegex.findAll(html)) {
-            val block = m.groupValues[1]
-            val href = Regex("href=[\"']([^\"']+)[\"']").find(block)?.groupValues?.getOrNull(1) ?: continue
-            val fullUrl = toAbsoluteUrl(href) ?: continue
-            if (!seen.add(fullUrl)) continue
-
-            val poster = Regex("<img[^>]+src=[\"']([^\"']+)[\"']")
-                .find(block)?.groupValues?.getOrNull(1)
-                ?.let { toAbsoluteUrl(it) }
-
-            val title = cleanText(
-                Regex("<h[1-4][^>]*>(.*?)</h[1-4]>", RegexOption.DOT_MATCHES_ALL)
-                    .find(block)?.groupValues?.getOrNull(1)
-                    ?: Regex("alt=[\"']([^\"']+)[\"']").find(block)?.groupValues?.getOrNull(1)
-            ) ?: continue
-
-            val isMovie = fullUrl.contains("movie", ignoreCase = true) ||
-                title.contains("movie", ignoreCase = true)
-
-            if (isMovie) {
-                results.add(
-                    newMovieSearchResponse(title, fullUrl, TvType.Movie) {
-                        posterUrl = poster
-                    }
-                )
-            } else {
-                results.add(
-                    newAnimeSearchResponse(title, fullUrl, TvType.Anime) {
-                        posterUrl = poster
-                    }
-                )
-            }
-        }
-        return results
-    }
-
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val path = request.data.trim('/')
         val url = when {
@@ -113,9 +46,24 @@ class MyAnimeRollProvider : MainAPI() {
             else -> "$mainUrl/$path/page/$page/"
         }
 
-        val html = app.get(url, headers = defaultHeaders).text
-        val items = parseCards(html)
-        val hasNext = html.contains("/page/${page + 1}/") || items.size >= 10
+        val doc = app.get(url, headers = defaultHeaders).document
+        val items = doc.select("div.post-card").mapNotNull { card ->
+            val linkEl = card.selectFirst("a[href]") ?: return@mapNotNull null
+            val href = fixUrl(linkEl.attr("href"))
+            val title = card.selectFirst("h2.card-title, h3, h4")?.text()?.trim()
+                ?: card.selectFirst("img")?.attr("alt")?.trim()
+                ?: return@mapNotNull null
+            val poster = card.selectFirst("img")?.attr("src")?.let { fixUrlNull(it) }
+
+            val isMovie = href.contains("movie", ignoreCase = true) || title.contains("movie", ignoreCase = true)
+            if (isMovie) {
+                newMovieSearchResponse(title, href, TvType.Movie) { posterUrl = poster }
+            } else {
+                newAnimeSearchResponse(title, href, TvType.Anime) { posterUrl = poster }
+            }
+        }.distinctBy { it.url }
+
+        val hasNext = doc.selectFirst("a.next.page-numbers") != null || items.size >= 10
         return newHomePageResponse(listOf(HomePageList(request.name, items)), hasNext)
     }
 
@@ -123,43 +71,39 @@ class MyAnimeRollProvider : MainAPI() {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val encoded = URLEncoder.encode(q, "UTF-8")
-        val html = app.get("$mainUrl/?s=$encoded", headers = defaultHeaders).text
-        return parseCards(html)
+        val doc = app.get("$mainUrl/?s=$encoded", headers = defaultHeaders).document
+        return doc.select("div.post-card").mapNotNull { card ->
+            val linkEl = card.selectFirst("a[href]") ?: return@mapNotNull null
+            val href = fixUrl(linkEl.attr("href"))
+            val title = card.selectFirst("h2.card-title, h3, h4")?.text()?.trim()
+                ?: card.selectFirst("img")?.attr("alt")?.trim()
+                ?: return@mapNotNull null
+            val poster = card.selectFirst("img")?.attr("src")?.let { fixUrlNull(it) }
+            newAnimeSearchResponse(title, href, TvType.Anime) { posterUrl = poster }
+        }.distinctBy { it.url }
     }
 
     override suspend fun load(url: String): LoadResponse? {
-        val fullUrl = toAbsoluteUrl(url) ?: return null
-        val html = app.get(fullUrl, headers = defaultHeaders).text
+        val fullUrl = fixUrl(url)
+        val doc = app.get(fullUrl, headers = defaultHeaders).document
 
-        val title = cleanText(
-            Regex("<h1[^>]*class=\"post-h1-title\"[^>]*>(.*?)</h1>", RegexOption.DOT_MATCHES_ALL)
-                .find(html)?.groupValues?.getOrNull(1)
-        ) ?: return null
+        val title = doc.selectFirst("h1.post-h1-title")?.text()?.trim()
+            ?: doc.selectFirst("h1")?.text()?.trim()
+            ?: return null
+        val poster = doc.selectFirst("meta[property=og:image]")?.attr("content")?.let { fixUrlNull(it) }
+        val plot = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
 
-        val poster = Regex("<meta[^>]+property=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.getOrNull(1)
-            ?.let { toAbsoluteUrl(it) }
-
-        val plot = cleanText(
-            Regex("<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.getOrNull(1)
-        )
-
-        val epLinks = Regex(
-            "href=[\"'](https?://love\\.myanimeroll\\.in/[^\"']*\\?ep=\\d+)[\"']",
-            RegexOption.IGNORE_CASE
-        ).findAll(html)
-            .map { it.groupValues[1].replace("&amp;", "&") }
+        val epLinks = doc.select("a[href*='love.myanimeroll.in'][href*='ep=']")
+            .map { it.attr("href").trim() }
             .distinct()
-            .toList()
 
         if (epLinks.isEmpty()) {
-            val gatewayFallback = Regex(
-                "href=[\"'](https?://love\\.myanimeroll\\.in/(?!wp-content|wp-includes)[^\"']+)[\"']",
-                RegexOption.IGNORE_CASE
-            ).find(html)?.groupValues?.getOrNull(1)?.replace("&amp;", "&") ?: fullUrl
+            val fallbackGateway = doc.select("a[href*='love.myanimeroll.in']")
+                .map { it.attr("href").trim() }
+                .firstOrNull { !it.contains("wp-content") && !it.contains("wp-includes") }
+                ?: fullUrl
 
-            return newMovieLoadResponse(title, fullUrl, TvType.Movie, gatewayFallback) {
+            return newMovieLoadResponse(title, fullUrl, TvType.Movie, fallbackGateway) {
                 posterUrl = poster
                 backgroundPosterUrl = poster
                 this.plot = plot
@@ -183,46 +127,26 @@ class MyAnimeRollProvider : MainAPI() {
         }
     }
 
-    private fun extractHubTargets(htmlChunk: String): LinkedHashMap<String, Pair<String, String>> {
-        val targets = LinkedHashMap<String, Pair<String, String>>()
-        val blocks = htmlChunk.split("mar-quality-card")
+    private fun extractHubUrls(rawHtml: String): LinkedHashMap<String, String> {
+        val result = LinkedHashMap<String, String>()
 
-        for (block in blocks) {
-            val qLabel = when {
-                block.contains("1080p", ignoreCase = true) -> "1080p"
-                block.contains("720p", ignoreCase = true) -> "720p"
-                block.contains("480p", ignoreCase = true) -> "480p"
-                else -> "HD"
+        // 1) love.myanimeroll.in/hub/drive/<slug> or /hub/video/<slug>
+        Regex("https?://love\\.myanimeroll\\.in/hub/(drive|video)/([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE)
+            .findAll(rawHtml).forEach { m ->
+                val mode = m.groupValues[1].lowercase()
+                val slug = m.groupValues[2]
+                result.putIfAbsent("https://hubcloud.ist/$mode/$slug", "HD")
             }
 
-            Regex(
-                "href=[\"'](https?://love\\.myanimeroll\\.in/hub/(?:drive|video)/[^\"']+)[\"']",
-                RegexOption.IGNORE_CASE
-            ).findAll(block).forEach { m ->
-                val raw = m.groupValues[1].trim()
-                val mode = if (raw.contains("/hub/video/")) "video" else "drive"
-                val slug = raw.substringAfterLast("/").substringBefore("?")
-                if (slug.isNotBlank()) {
-                    targets.putIfAbsent("https://hubcloud.ist/$mode/$slug", qLabel to raw)
-                }
+        // 2) hubcloud.<tld>/drive/<slug> or /video/<slug>
+        Regex("https?://hubcloud\\.[a-z0-9.-]+/(drive|video)/([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE)
+            .findAll(rawHtml).forEach { m ->
+                val mode = m.groupValues[1].lowercase()
+                val slug = m.groupValues[2]
+                result.putIfAbsent("https://hubcloud.ist/$mode/$slug", "HD")
             }
 
-            Regex("data-mar-original=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                .findAll(block).forEach { m ->
-                    val orig = m.groupValues[1].trim()
-                    if (orig.contains("hubcloud", ignoreCase = true)) {
-                        val mode = if (orig.contains("/video/")) "video" else "drive"
-                        val slug = orig.substringAfterLast("/").substringBefore("?")
-                        if (slug.isNotBlank()) {
-                            targets.putIfAbsent(
-                                "https://hubcloud.ist/$mode/$slug",
-                                qLabel to "$gatewayBase/hub/$mode/$slug"
-                            )
-                        }
-                    }
-                }
-        }
-        return targets
+        return result
     }
 
     override suspend fun loadLinks(
@@ -231,41 +155,66 @@ class MyAnimeRollProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val gatewayHtml = try {
-            app.get(
-                data,
-                headers = mapOf(
-                    "User-Agent" to ua,
-                    "Referer" to "$mainUrl/"
-                ),
-                timeout = 20
-            ).text
+        val res = try {
+            app.get(data, headers = mapOf("User-Agent" to ua, "Referer" to "$mainUrl/"), timeout = 25)
         } catch (_: Exception) {
             return false
         }
 
+        val fullHtml = res.text
+        val doc = res.document
         val epParam = Regex("[?&]ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)
-        val scopeHtml = if (epParam != null) {
-            val startMarker = "id=\"mar-ep-section-$epParam\""
-            val startIdx = gatewayHtml.indexOf(startMarker)
-            if (startIdx >= 0) {
-                val nextIdx = gatewayHtml.indexOf("id=\"mar-ep-section-", startIdx + startMarker.length)
-                if (nextIdx > startIdx) gatewayHtml.substring(startIdx, nextIdx)
-                else gatewayHtml.substring(startIdx)
-            } else {
-                gatewayHtml
-            }
+        val epContainer = if (epParam != null) {
+            doc.selectFirst("#mar-ep-section-$epParam") ?: doc
         } else {
-            gatewayHtml
+            doc
         }
 
-        var hubTargets = extractHubTargets(scopeHtml)
+        // hubcloudUrl -> qualityLabel
+        val hubTargets = LinkedHashMap<String, String>()
+
+        val qualityCards = epContainer.select(".mar-quality-card")
+        val scopes = if (qualityCards.isNotEmpty()) qualityCards else listOf(epContainer)
+
+        for (card in scopes) {
+            val cardText = card.text()
+            val qLabel = when {
+                cardText.contains("1080p", ignoreCase = true) -> "1080p"
+                cardText.contains("720p", ignoreCase = true) -> "720p"
+                cardText.contains("480p", ignoreCase = true) -> "480p"
+                else -> "HD"
+            }
+
+            for (a in card.select("a[href]")) {
+                val href = a.attr("href").trim()
+                val orig = a.attr("data-mar-original").trim()
+
+                if (href.contains("/hub/drive/") || href.contains("/hub/video/")) {
+                    val mode = if (href.contains("/hub/video/")) "video" else "drive"
+                    val slug = href.substringAfterLast("/").substringBefore("?")
+                    if (slug.isNotBlank()) {
+                        hubTargets.putIfAbsent("https://hubcloud.ist/$mode/$slug", qLabel)
+                    }
+                } else if (orig.contains("hubcloud", ignoreCase = true)) {
+                    val mode = if (orig.contains("/video/")) "video" else "drive"
+                    val slug = orig.substringAfterLast("/").substringBefore("?")
+                    if (slug.isNotBlank()) {
+                        hubTargets.putIfAbsent("https://hubcloud.ist/$mode/$slug", qLabel)
+                    }
+                }
+            }
+        }
+
+        // Regex fallback if Jsoup missed anything
         if (hubTargets.isEmpty()) {
-            hubTargets = extractHubTargets(gatewayHtml)
+            hubTargets.putAll(extractHubUrls(epContainer.html()))
+        }
+        if (hubTargets.isEmpty()) {
+            hubTargets.putAll(extractHubUrls(fullHtml))
         }
 
-        var found = false
-        val emitted = java.util.Collections.synchronizedSet(HashSet<String>())
+        val found = AtomicBoolean(false)
+        val emitted = Collections.synchronizedSet(HashSet<String>())
 
         suspend fun emitStream(url: String, label: String, qualityStr: String, referer: String) {
             val clean = url.replace("\\/", "/").replace("&amp;", "&").trim()
@@ -288,64 +237,59 @@ class MyAnimeRollProvider : MainAPI() {
                     this.referer = referer
                 }
             )
-            found = true
+            found.set(true)
         }
 
-        // Resolve all HubCloud links in parallel
-        hubTargets.entries.toList().amap { (hubUrl, meta) ->
-            val (qLabel, hubReferer) = meta
-            var resolvedThis = false
+        hubTargets.entries.toList().amap { (hubUrl, qLabel) ->
+            var resolved = false
             try {
                 val encoded = URLEncoder.encode(hubUrl, "UTF-8")
-                val apiUrl = "$gatewayBase/hub/hubcloud.php?url=$encoded&_t=${System.currentTimeMillis()}"
-                val apiJson = app.get(
+                val apiUrl = "$gatewayBase/hub/hubcloud.php?url=$encoded"
+                val apiText = app.get(
                     apiUrl,
-                    headers = mapOf(
-                        "User-Agent" to ua,
-                        "Referer" to hubReferer,
-                        "Accept" to "application/json, text/plain, */*"
-                    ),
-                    timeout = 20
+                    headers = mapOf("User-Agent" to ua),
+                    timeout = 25
                 ).text.trim()
 
-                val jsonStart = apiJson.indexOf('{')
+                val jsonStart = apiText.indexOf('{')
                 if (jsonStart >= 0) {
-                    val obj = JSONObject(apiJson.substring(jsonStart))
+                    val obj = JSONObject(apiText.substring(jsonStart))
                     val servers = obj.optJSONArray("servers")
                     if (servers != null) {
+                        // Emit PixelDrain first (best direct streaming), then FSL/R2/others
+                        val pixelList = ArrayList<Pair<String, String>>()
+                        val otherList = ArrayList<Pair<String, String>>()
+
                         for (i in 0 until servers.length()) {
                             val sObj = servers.optJSONObject(i) ?: continue
-                            val srvName = sObj.optString("server", "Server").trim()
+                            val srvName = sObj.optString("server", "Server").replace("Download ", "").trim()
                             val srvLink = sObj.optString("link", "").replace("\\/", "/").trim()
                             val lower = srvLink.lowercase()
 
                             if (srvLink.isBlank() || lower.contains("t.me/") || lower.contains("telegram")) continue
                             if (lower.contains("hubcloud.mov/drive/zd/")) continue
 
-                            when {
-                                lower.contains("pixeldrain.") && lower.contains("/u/") -> {
-                                    val directPixel = srvLink.replace("/u/", "/api/file/")
-                                    emitStream(directPixel, "PixelServer", qLabel, "")
-                                    resolvedThis = true
+                            if (lower.contains("pixeldrain.") && lower.contains("/u/")) {
+                                pixelList.add("PixelServer" to srvLink.replace("/u/", "/api/file/"))
+                            } else {
+                                otherList.add(srvName to srvLink)
+                            }
+                        }
+
+                        for ((label, link) in pixelList) {
+                            emitStream(link, label, qLabel, "")
+                            resolved = true
+                        }
+                        for ((label, link) in otherList) {
+                            val lower = link.lowercase()
+                            if (lower.contains("gofile")) {
+                                if (loadExtractor(link, "$gatewayBase/", subtitleCallback, callback)) {
+                                    found.set(true)
+                                    resolved = true
                                 }
-                                lower.contains("r2.cloudflarestorage.com") ||
-                                    lower.contains("fsl") ||
-                                    srvName.contains("fsl", ignoreCase = true) ||
-                                    srvName.contains("10gbps", ignoreCase = true) ||
-                                    srvName.contains("buzz", ignoreCase = true) -> {
-                                    emitStream(srvLink, srvName.replace("Download ", ""), qLabel, "")
-                                    resolvedThis = true
-                                }
-                                lower.contains("gofile") -> {
-                                    if (loadExtractor(srvLink, hubReferer, subtitleCallback, callback)) {
-                                        found = true
-                                        resolvedThis = true
-                                    }
-                                }
-                                else -> {
-                                    emitStream(srvLink, srvName.replace("Download ", ""), qLabel, hubReferer)
-                                    resolvedThis = true
-                                }
+                            } else {
+                                emitStream(link, label, qLabel, "")
+                                resolved = true
                             }
                         }
                     }
@@ -353,34 +297,31 @@ class MyAnimeRollProvider : MainAPI() {
             } catch (_: Exception) {
             }
 
-            // Fallback: use CloudStream's built-in HubCloud extractor directly
-            if (!resolvedThis) {
+            if (!resolved) {
                 try {
                     if (loadExtractor(hubUrl, data, subtitleCallback, callback)) {
-                        found = true
+                        found.set(true)
                     }
                 } catch (_: Exception) {
                 }
             }
         }
 
-        // Extra fallback: GDFlix / DoodStream if still nothing found
-        if (!found) {
-            val otherLinks = Regex(
-                "href=[\"'](https?://(?:gdflix\\.[^\"'/]+/file|dood[^\"'/]*/[ed]/[^\"']+)[^\"']*)[\"']",
-                RegexOption.IGNORE_CASE
-            ).findAll(scopeHtml).map { it.groupValues[1].trim() }.distinct().toList()
+        if (!found.get()) {
+            val fallbacks = epContainer.select("a[href*='gdflix'], a[href*='dood']")
+                .map { it.attr("href").trim() }
+                .distinct()
 
-            otherLinks.amap { link ->
+            fallbacks.amap { link ->
                 try {
                     if (loadExtractor(link, data, subtitleCallback, callback)) {
-                        found = true
+                        found.set(true)
                     }
                 } catch (_: Exception) {
                 }
             }
         }
 
-        return found
+        return found.get()
     }
 }
