@@ -40,5 +40,19 @@
     "description": "DeadToons anime, movies, and series provider",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/DeadToons.cs3",
     "name": "DeadToons"
+  },
+  {
+    "apiVersion": 1,
+    "repositoryUrl": "https://github.com/Anamul-pa/extensions",
+    "fileSize": 18302,
+    "status": 1,
+    "language": "hi",
+    "authors": ["Md Anamul"],
+    "tvTypes": ["Anime", "TvSeries", "Movie"],
+    "version": 1,
+    "internalName": "MyAnimeRoll",
+    "description": "MyAnimeRoll - Hindi Dubbed, Dual Audio & Regional Anime",
+    "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MyAnimeRoll.cs3",
+    "name": "MyAnimeRoll"
   }
 ]
