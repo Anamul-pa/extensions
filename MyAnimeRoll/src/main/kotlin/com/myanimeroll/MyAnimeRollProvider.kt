@@ -68,16 +68,6 @@ class MyAnimeRollProvider : MainAPI() {
         }
     }
 
-    private fun isDirectMediaUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        if (lower.contains("/embed/") || lower.contains("/e/") || lower.contains("/drive/")) return false
-        return lower.contains(".mp4") ||
-            lower.contains(".mkv") ||
-            lower.contains(".m3u8") ||
-            lower.contains("master.m3u8") ||
-            lower.contains("playlist.m3u8")
-    }
-
     private fun parseCards(html: String): List<SearchResponse> {
         val results = ArrayList<SearchResponse>()
         val seen = HashSet<String>()
@@ -229,180 +219,140 @@ class MyAnimeRollProvider : MainAPI() {
             gatewayHtml
         }
 
-        val hubTargets = LinkedHashSet<String>()
+        // Pair of (hubcloudUrl, qualityLabel)
+        val hubTargets = LinkedHashMap<String, String>()
         val otherCandidates = LinkedHashSet<String>()
 
-        Regex("data-mar-original=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-            .findAll(scopeHtml).forEach { hubTargets.add(it.groupValues[1].trim()) }
-
-        Regex(
-            "href=[\"'](https?://love\\.myanimeroll\\.in/hub/(?:drive|video)/[^\"']+)[\"']",
-            RegexOption.IGNORE_CASE
-        ).findAll(scopeHtml).forEach { m ->
-            val raw = m.groupValues[1].trim()
-            val mode = if (raw.contains("/hub/video/")) "video" else "drive"
-            val slug = raw.substringAfterLast("/").substringBefore("?")
-            if (slug.isNotBlank()) {
-                hubTargets.add("https://hubcloud.ist/$mode/$slug")
+        // Split by quality cards to preserve 1080p / 720p / 480p labels
+        val qualityBlocks = scopeHtml.split("mar-quality-card")
+        for (block in qualityBlocks) {
+            val qLabel = when {
+                block.contains("1080p", ignoreCase = true) -> "1080p"
+                block.contains("720p", ignoreCase = true) -> "720p"
+                block.contains("480p", ignoreCase = true) -> "480p"
+                else -> "HD"
             }
+
+            Regex(
+                "href=[\"'](https?://love\\.myanimeroll\\.in/hub/(?:drive|video)/[^\"']+)[\"']",
+                RegexOption.IGNORE_CASE
+            ).findAll(block).forEach { m ->
+                val raw = m.groupValues[1].trim()
+                val mode = if (raw.contains("/hub/video/")) "video" else "drive"
+                val slug = raw.substringAfterLast("/").substringBefore("?")
+                if (slug.isNotBlank()) {
+                    hubTargets.putIfAbsent("https://hubcloud.ist/$mode/$slug", qLabel)
+                }
+            }
+
+            Regex("data-mar-original=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                .findAll(block).forEach { m ->
+                    val orig = m.groupValues[1].trim()
+                    if (orig.contains("hubcloud", ignoreCase = true)) {
+                        val mode = if (orig.contains("/video/")) "video" else "drive"
+                        val slug = orig.substringAfterLast("/").substringBefore("?")
+                        if (slug.isNotBlank()) {
+                            hubTargets.putIfAbsent("https://hubcloud.ist/$mode/$slug", qLabel)
+                        }
+                    }
+                }
         }
 
         Regex(
-            "href=[\"'](https?://(?:gdflix\\.[^\"'/]+/file|fpgo\\.[^\"'/]+/file|dood[^\"'/]*/[ed]/[^\"']+)[^\"']*)[\"']",
+            "href=[\"'](https?://(?:gdflix\\.[^\"'/]+/file|dood[^\"'/]*/[ed]/[^\"']+)[^\"']*)[\"']",
             RegexOption.IGNORE_CASE
         ).findAll(scopeHtml).forEach { otherCandidates.add(it.groupValues[1].trim()) }
 
         var found = false
         val emitted = HashSet<String>()
-        val visited = HashSet<String>()
 
-        suspend fun emitVideo(url: String, label: String, referer: String) {
+        suspend fun emitStream(url: String, label: String, qualityStr: String, referer: String) {
             val clean = url.replace("\\/", "/").replace("&amp;", "&").trim()
-            if (!isDirectMediaUrl(clean) || !emitted.add(clean)) return
+            if (!clean.startsWith("http") || !emitted.add(clean)) return
             val isM3u8 = clean.contains(".m3u8", ignoreCase = true)
+            val qual = when {
+                qualityStr.contains("1080") -> Qualities.P1080.value
+                qualityStr.contains("720") -> Qualities.P720.value
+                qualityStr.contains("480") -> Qualities.P480.value
+                else -> Qualities.Unknown.value
+            }
             callback.invoke(
                 newExtractorLink(
                     source = name,
-                    name = "$name - $label",
+                    name = "$name - $label [$qualityStr]",
                     url = clean,
                     type = if (isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 ) {
-                    this.quality = Qualities.Unknown.value
+                    this.quality = qual
                     this.referer = referer
                 }
             )
             found = true
         }
 
-        suspend fun processGdFlix(gdUrl: String, referer: String) {
-            if (!visited.add(gdUrl)) return
-            val res = app.get(gdUrl, headers = mapOf("User-Agent" to defaultHeaders["User-Agent"]!!, "Referer" to referer))
-            val finalUrl = res.url.ifBlank { gdUrl }
-            val origin = extractOrigin(finalUrl, "https://new12.gdflix.io")
-            val gdHtml = res.text
-
-            Regex("href=[\"'](/cloud/[^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                .findAll(gdHtml)
-                .mapNotNull { toAbsoluteUrl(it.groupValues[1], origin) }
-                .distinct()
-                .forEach { cloudUrl ->
-                    try {
-                        val cRes = app.get(cloudUrl, headers = mapOf("User-Agent" to defaultHeaders["User-Agent"]!!, "Referer" to finalUrl))
-                        Regex("https?://[^\"'\\s<>]+\\.(?:mp4|mkv|m3u8)[^\"'\\s<>]*", RegexOption.IGNORE_CASE)
-                            .findAll(cRes.text)
-                            .forEach { emitVideo(it.value, "GDFlix Cloud", cRes.url.ifBlank { cloudUrl }) }
-                        if (loadExtractor(cRes.url.ifBlank { cloudUrl }, finalUrl, subtitleCallback, callback)) found = true
-                    } catch (_: Exception) {
-                    }
-                }
-
-            Regex("href=[\"'](https?://validate\\.multiup2\\.workers\\.dev/[^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                .findAll(gdHtml)
-                .map { it.groupValues[1].replace("&amp;", "&") }
-                .distinct()
-                .forEach { mUrl ->
-                    try {
-                        if (loadExtractor(mUrl, finalUrl, subtitleCallback, callback)) found = true
-                    } catch (_: Exception) {
-                    }
-                }
-
-            val key = Regex("formData\\.append\\(\"key\",\\s*\"([^\"]+)\"\\)").find(gdHtml)?.groupValues?.getOrNull(1)
-            if (!key.isNullOrBlank()) {
-                val path = try { URI(finalUrl).rawPath } catch (_: Exception) { "" }
-                if (path.isNotBlank()) {
-                    for (action in listOf("original", "direct")) {
-                        try {
-                            val postBody = app.post(
-                                "$origin$path",
-                                headers = mapOf(
-                                    "User-Agent" to defaultHeaders["User-Agent"]!!,
-                                    "Referer" to finalUrl,
-                                    "x-token" to URI(finalUrl).host
-                                ),
-                                data = mapOf(
-                                    "action" to action,
-                                    "key" to key,
-                                    "action_token" to ""
-                                )
-                            ).text
-                            if (postBody.trim().startsWith("{")) {
-                                val obj = JSONObject(postBody)
-                                val resolved = obj.optString("visit_url", "").ifBlank { obj.optString("url", "") }
-                                if (resolved.isNotBlank()) {
-                                    emitVideo(resolved, "GDFlix", finalUrl)
-                                    if (loadExtractor(resolved, finalUrl, subtitleCallback, callback)) found = true
-                                }
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-            }
-        }
-
-        suspend fun processDood(doodUrl: String, referer: String) {
-            if (!visited.add(doodUrl)) return
-            val res = app.get(doodUrl, headers = mapOf("User-Agent" to defaultHeaders["User-Agent"]!!, "Referer" to referer))
-            val finalUrl = res.url.ifBlank { doodUrl }
-            val origin = extractOrigin(finalUrl, "https://doodstream.com")
-            val html = res.text
-
-            if (loadExtractor(finalUrl, referer, subtitleCallback, callback)) found = true
-
-            Regex("<iframe[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-                .findAll(html)
-                .mapNotNull { toAbsoluteUrl(it.groupValues[1], origin) }
-                .distinct()
-                .forEach { iframeUrl ->
-                    try {
-                        if (loadExtractor(iframeUrl, finalUrl, subtitleCallback, callback)) found = true
-                    } catch (_: Exception) {
-                    }
-                }
-        }
-
-        for (hubUrl in hubTargets) {
-            if (hubUrl.contains("mega.nz", ignoreCase = true) || !visited.add(hubUrl)) continue
+        // 1) Resolve HubCloud download links via MyAnimeRoll's own /hub/hubcloud.php API
+        for ((hubUrl, qLabel) in hubTargets) {
             try {
                 val encoded = URLEncoder.encode(hubUrl, "UTF-8")
+                val apiUrl = "$gatewayBase/hub/hubcloud.php?url=$encoded&_t=${System.currentTimeMillis()}"
                 val apiJson = app.get(
-                    "$gatewayBase/hub/hubcloud.php?url=$encoded",
+                    apiUrl,
                     headers = mapOf(
                         "User-Agent" to defaultHeaders["User-Agent"]!!,
-                        "Referer" to data,
+                        "Referer" to "$gatewayBase/",
                         "Accept" to "application/json, text/plain, */*"
                     )
                 ).text
 
-                val serverLinks = Regex("\"link\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-                    .findAll(apiJson)
-                    .map { it.groupValues[1].replace("\\/", "/").trim() }
-                    .distinct()
-                    .toList()
+                if (apiJson.trim().startsWith("{")) {
+                    val obj = JSONObject(apiJson)
+                    val servers = obj.optJSONArray("servers")
+                    if (servers != null) {
+                        for (i in 0 until servers.length()) {
+                            val sObj = servers.optJSONObject(i) ?: continue
+                            val srvName = sObj.optString("server", "Server").trim()
+                            val srvLink = sObj.optString("link", "").replace("\\/", "/").trim()
+                            val lower = srvLink.lowercase()
 
-                for (srvLink in serverLinks) {
-                    val lower = srvLink.lowercase()
-                    if (lower.contains("t.me/") || lower.contains("telegram")) continue
-                    if (isDirectMediaUrl(srvLink)) {
-                        emitVideo(srvLink, "HubCloud", "$gatewayBase/")
-                    } else if (loadExtractor(srvLink, "$gatewayBase/", subtitleCallback, callback)) {
-                        found = true
+                            if (srvLink.isBlank() || lower.contains("t.me/") || lower.contains("telegram")) continue
+
+                            if (lower.contains("gofile")) {
+                                if (loadExtractor(srvLink, "$gatewayBase/", subtitleCallback, callback)) {
+                                    found = true
+                                }
+                            } else {
+                                // Direct download mirrors (10Gbps, FSL, Buzz, PixelServer) stream directly as VIDEO
+                                emitStream(srvLink, srvName, qLabel, "$gatewayBase/")
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {
             }
         }
 
-        for (rawUrl in otherCandidates) {
-            if (rawUrl.contains("mega.nz", ignoreCase = true)) continue
-            try {
-                when {
-                    rawUrl.contains("gdflix", ignoreCase = true) -> processGdFlix(rawUrl, data)
-                    rawUrl.contains("dood", ignoreCase = true) -> processDood(rawUrl, data)
-                    else -> if (loadExtractor(rawUrl, data, subtitleCallback, callback)) found = true
+        // 2) Fallback: GDFlix & DoodStream if HubCloud didn't return anything
+        if (!found) {
+            for (rawUrl in otherCandidates) {
+                try {
+                    if (rawUrl.contains("dood", ignoreCase = true)) {
+                        if (loadExtractor(rawUrl, data, subtitleCallback, callback)) found = true
+                    } else if (rawUrl.contains("gdflix", ignoreCase = true)) {
+                        val res = app.get(rawUrl, headers = mapOf("User-Agent" to defaultHeaders["User-Agent"]!!, "Referer" to data))
+                        val finalUrl = res.url.ifBlank { rawUrl }
+                        val origin = extractOrigin(finalUrl, "https://new12.gdflix.io")
+                        val gdHtml = res.text
+
+                        Regex("href=[\"'](/cloud/[^\"']+)[\"']", RegexOption.IGNORE_CASE)
+                            .findAll(gdHtml)
+                            .mapNotNull { toAbsoluteUrl(it.groupValues[1], origin) }
+                            .distinct()
+                            .forEach { cloudUrl ->
+                                if (loadExtractor(cloudUrl, finalUrl, subtitleCallback, callback)) found = true
+                            }
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
 
