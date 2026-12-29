@@ -98,7 +98,7 @@ class MyAnimeRollProvider : MainAPI() {
             .map { it.attr("href").trim() }
             .distinct()
 
-        Log.d("MAR_DEBUG", "load() found ${epLinks.size} epLinks for $fullUrl")
+        Log.e("MAR_DEBUG", "load() found ${epLinks.size} epLinks for $fullUrl")
 
         if (epLinks.isEmpty()) {
             val fallbackGateway = doc.select("a[href*='love.myanimeroll.in']")
@@ -156,7 +156,7 @@ class MyAnimeRollProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        Log.d("MAR_DEBUG", "loadLinks START data=$data")
+        Log.e("MAR_DEBUG", "loadLinks START data=$data")
 
         val res = try {
             app.get(data, headers = mapOf("User-Agent" to ua, "Referer" to "$mainUrl/"), timeout = 25)
@@ -166,7 +166,7 @@ class MyAnimeRollProvider : MainAPI() {
         }
 
         val fullHtml = res.text
-        Log.d("MAR_DEBUG", "Gateway HTTP=${res.code} len=${fullHtml.length} url=${res.url}")
+        Log.e("MAR_DEBUG", "Gateway HTTP=${res.code} len=${fullHtml.length} url=${res.url}")
 
         val doc = res.document
         val epParam = Regex("[?&]ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)
@@ -216,9 +216,9 @@ class MyAnimeRollProvider : MainAPI() {
             hubTargets.putAll(extractHubUrls(fullHtml))
         }
 
-        Log.d("MAR_DEBUG", "hubTargets count=${hubTargets.size} keys=${hubTargets.keys}")
+        Log.e("MAR_DEBUG", "hubTargets count=${hubTargets.size} keys=${hubTargets.keys}")
         if (hubTargets.isEmpty()) {
-            Log.d("MAR_DEBUG", "HTML snippet: ${fullHtml.take(400).replace("\n", " ")}")
+            Log.e("MAR_DEBUG", "HTML snippet: ${fullHtml.take(400).replace("\n", " ")}")
         }
 
         val found = AtomicBoolean(false)
@@ -234,7 +234,7 @@ class MyAnimeRollProvider : MainAPI() {
                 qualityStr.contains("480") -> Qualities.P480.value
                 else -> Qualities.Unknown.value
             }
-            Log.d("MAR_DEBUG", "EMIT [$label][$qualityStr] -> $clean")
+            Log.e("MAR_DEBUG", "EMIT [$label][$qualityStr] -> $clean")
             callback.invoke(
                 newExtractorLink(
                     source = name,
@@ -256,7 +256,7 @@ class MyAnimeRollProvider : MainAPI() {
                 val apiUrl = "$gatewayBase/hub/hubcloud.php?url=$encoded"
                 val apiRes = app.get(apiUrl, headers = mapOf("User-Agent" to ua), timeout = 25)
                 val apiText = apiRes.text.trim()
-                Log.d("MAR_DEBUG", "hubcloud.php HTTP=${apiRes.code} body=${apiText.take(250)}")
+                Log.e("MAR_DEBUG", "hubcloud.php HTTP=${apiRes.code} body=${apiText.take(250)}")
 
                 val jsonStart = apiText.indexOf('{')
                 if (jsonStart >= 0) {
@@ -315,7 +315,7 @@ class MyAnimeRollProvider : MainAPI() {
             }
         }
 
-        Log.d("MAR_DEBUG", "loadLinks END found=${found.get()}")
+        Log.e("MAR_DEBUG", "loadLinks END found=${found.get()}")
         return found.get()
     }
 }
