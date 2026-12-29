@@ -49,7 +49,7 @@
     "language": "hi",
     "authors": ["Md Anamul"],
     "tvTypes": ["Anime", "TvSeries", "Movie"],
-    "version": 1,
+    "version": 2,
     "internalName": "MyAnimeRoll",
     "description": "MyAnimeRoll - Hindi Dubbed, Dual Audio & Regional Anime",
     "url": "https://raw.githubusercontent.com/Anamul-pa/extensions/builds/MyAnimeRoll.cs3",
