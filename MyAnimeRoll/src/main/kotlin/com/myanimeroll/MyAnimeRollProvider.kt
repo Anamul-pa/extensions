@@ -2,6 +2,7 @@ package com.myanimeroll
 
 import android.util.Log
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.cloudstream3.utils.*
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -17,6 +18,7 @@ class MyAnimeRollProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Anime, TvType.TvSeries, TvType.Movie)
 
     private val gatewayBase = "https://love.myanimeroll.in"
+    private val cfKiller by lazy { CloudflareKiller() }
     private val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     private val defaultHeaders = mapOf(
         "User-Agent" to ua,
@@ -98,8 +100,6 @@ class MyAnimeRollProvider : MainAPI() {
             .map { it.attr("href").trim() }
             .distinct()
 
-        Log.e("MAR_DEBUG", "load() found ${epLinks.size} epLinks for $fullUrl")
-
         if (epLinks.isEmpty()) {
             val fallbackGateway = doc.select("a[href*='love.myanimeroll.in']")
                 .map { it.attr("href").trim() }
@@ -159,14 +159,19 @@ class MyAnimeRollProvider : MainAPI() {
         Log.e("MAR_DEBUG", "loadLinks START data=$data")
 
         val res = try {
-            app.get(data, headers = mapOf("User-Agent" to ua, "Referer" to "$mainUrl/"), timeout = 25)
+            app.get(
+                data,
+                headers = mapOf("Referer" to "$mainUrl/"),
+                interceptor = cfKiller,
+                timeout = 30
+            )
         } catch (e: Exception) {
             Log.e("MAR_DEBUG", "Gateway fetch FAILED: ${e.javaClass.simpleName}: ${e.message}")
             return false
         }
 
         val fullHtml = res.text
-        Log.e("MAR_DEBUG", "Gateway HTTP=${res.code} len=${fullHtml.length} url=${res.url}")
+        Log.e("MAR_DEBUG", "Gateway HTTP=${res.code} len=${fullHtml.length}")
 
         val doc = res.document
         val epParam = Regex("[?&]ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)
@@ -217,9 +222,6 @@ class MyAnimeRollProvider : MainAPI() {
         }
 
         Log.e("MAR_DEBUG", "hubTargets count=${hubTargets.size} keys=${hubTargets.keys}")
-        if (hubTargets.isEmpty()) {
-            Log.e("MAR_DEBUG", "HTML snippet: ${fullHtml.take(400).replace("\n", " ")}")
-        }
 
         val found = AtomicBoolean(false)
         val emitted = Collections.synchronizedSet(HashSet<String>())
@@ -254,9 +256,14 @@ class MyAnimeRollProvider : MainAPI() {
             try {
                 val encoded = URLEncoder.encode(hubUrl, "UTF-8")
                 val apiUrl = "$gatewayBase/hub/hubcloud.php?url=$encoded"
-                val apiRes = app.get(apiUrl, headers = mapOf("User-Agent" to ua), timeout = 25)
+                val apiRes = app.get(
+                    apiUrl,
+                    headers = mapOf("Referer" to data),
+                    interceptor = cfKiller,
+                    timeout = 30
+                )
                 val apiText = apiRes.text.trim()
-                Log.e("MAR_DEBUG", "hubcloud.php HTTP=${apiRes.code} body=${apiText.take(250)}")
+                Log.e("MAR_DEBUG", "hubcloud.php HTTP=${apiRes.code} body=${apiText.take(200)}")
 
                 val jsonStart = apiText.indexOf('{')
                 if (jsonStart >= 0) {
