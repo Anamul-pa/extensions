@@ -1,5 +1,6 @@
 package com.myanimeroll
 
+import android.util.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import org.json.JSONObject
@@ -97,6 +98,8 @@ class MyAnimeRollProvider : MainAPI() {
             .map { it.attr("href").trim() }
             .distinct()
 
+        Log.d("MAR_DEBUG", "load() found ${epLinks.size} epLinks for $fullUrl")
+
         if (epLinks.isEmpty()) {
             val fallbackGateway = doc.select("a[href*='love.myanimeroll.in']")
                 .map { it.attr("href").trim() }
@@ -130,7 +133,6 @@ class MyAnimeRollProvider : MainAPI() {
     private fun extractHubUrls(rawHtml: String): LinkedHashMap<String, String> {
         val result = LinkedHashMap<String, String>()
 
-        // 1) love.myanimeroll.in/hub/drive/<slug> or /hub/video/<slug>
         Regex("https?://love\\.myanimeroll\\.in/hub/(drive|video)/([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE)
             .findAll(rawHtml).forEach { m ->
                 val mode = m.groupValues[1].lowercase()
@@ -138,7 +140,6 @@ class MyAnimeRollProvider : MainAPI() {
                 result.putIfAbsent("https://hubcloud.ist/$mode/$slug", "HD")
             }
 
-        // 2) hubcloud.<tld>/drive/<slug> or /video/<slug>
         Regex("https?://hubcloud\\.[a-z0-9.-]+/(drive|video)/([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE)
             .findAll(rawHtml).forEach { m ->
                 val mode = m.groupValues[1].lowercase()
@@ -155,13 +156,18 @@ class MyAnimeRollProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
+        Log.d("MAR_DEBUG", "loadLinks START data=$data")
+
         val res = try {
             app.get(data, headers = mapOf("User-Agent" to ua, "Referer" to "$mainUrl/"), timeout = 25)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("MAR_DEBUG", "Gateway fetch FAILED: ${e.javaClass.simpleName}: ${e.message}")
             return false
         }
 
         val fullHtml = res.text
+        Log.d("MAR_DEBUG", "Gateway HTTP=${res.code} len=${fullHtml.length} url=${res.url}")
+
         val doc = res.document
         val epParam = Regex("[?&]ep=(\\d+)").find(data)?.groupValues?.getOrNull(1)
         val epContainer = if (epParam != null) {
@@ -170,9 +176,7 @@ class MyAnimeRollProvider : MainAPI() {
             doc
         }
 
-        // hubcloudUrl -> qualityLabel
         val hubTargets = LinkedHashMap<String, String>()
-
         val qualityCards = epContainer.select(".mar-quality-card")
         val scopes = if (qualityCards.isNotEmpty()) qualityCards else listOf(epContainer)
 
@@ -205,12 +209,16 @@ class MyAnimeRollProvider : MainAPI() {
             }
         }
 
-        // Regex fallback if Jsoup missed anything
         if (hubTargets.isEmpty()) {
             hubTargets.putAll(extractHubUrls(epContainer.html()))
         }
         if (hubTargets.isEmpty()) {
             hubTargets.putAll(extractHubUrls(fullHtml))
+        }
+
+        Log.d("MAR_DEBUG", "hubTargets count=${hubTargets.size} keys=${hubTargets.keys}")
+        if (hubTargets.isEmpty()) {
+            Log.d("MAR_DEBUG", "HTML snippet: ${fullHtml.take(400).replace("\n", " ")}")
         }
 
         val found = AtomicBoolean(false)
@@ -226,6 +234,7 @@ class MyAnimeRollProvider : MainAPI() {
                 qualityStr.contains("480") -> Qualities.P480.value
                 else -> Qualities.Unknown.value
             }
+            Log.d("MAR_DEBUG", "EMIT [$label][$qualityStr] -> $clean")
             callback.invoke(
                 newExtractorLink(
                     source = name,
@@ -245,18 +254,15 @@ class MyAnimeRollProvider : MainAPI() {
             try {
                 val encoded = URLEncoder.encode(hubUrl, "UTF-8")
                 val apiUrl = "$gatewayBase/hub/hubcloud.php?url=$encoded"
-                val apiText = app.get(
-                    apiUrl,
-                    headers = mapOf("User-Agent" to ua),
-                    timeout = 25
-                ).text.trim()
+                val apiRes = app.get(apiUrl, headers = mapOf("User-Agent" to ua), timeout = 25)
+                val apiText = apiRes.text.trim()
+                Log.d("MAR_DEBUG", "hubcloud.php HTTP=${apiRes.code} body=${apiText.take(250)}")
 
                 val jsonStart = apiText.indexOf('{')
                 if (jsonStart >= 0) {
                     val obj = JSONObject(apiText.substring(jsonStart))
                     val servers = obj.optJSONArray("servers")
                     if (servers != null) {
-                        // Emit PixelDrain first (best direct streaming), then FSL/R2/others
                         val pixelList = ArrayList<Pair<String, String>>()
                         val otherList = ArrayList<Pair<String, String>>()
 
@@ -294,7 +300,8 @@ class MyAnimeRollProvider : MainAPI() {
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.e("MAR_DEBUG", "hubcloud.php FAILED for $hubUrl: ${e.javaClass.simpleName}: ${e.message}")
             }
 
             if (!resolved) {
@@ -302,26 +309,13 @@ class MyAnimeRollProvider : MainAPI() {
                     if (loadExtractor(hubUrl, data, subtitleCallback, callback)) {
                         found.set(true)
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.e("MAR_DEBUG", "loadExtractor FAILED for $hubUrl: ${e.message}")
                 }
             }
         }
 
-        if (!found.get()) {
-            val fallbacks = epContainer.select("a[href*='gdflix'], a[href*='dood']")
-                .map { it.attr("href").trim() }
-                .distinct()
-
-            fallbacks.amap { link ->
-                try {
-                    if (loadExtractor(link, data, subtitleCallback, callback)) {
-                        found.set(true)
-                    }
-                } catch (_: Exception) {
-                }
-            }
-        }
-
+        Log.d("MAR_DEBUG", "loadLinks END found=${found.get()}")
         return found.get()
     }
 }
