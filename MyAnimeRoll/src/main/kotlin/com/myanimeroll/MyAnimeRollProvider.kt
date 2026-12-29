@@ -292,7 +292,7 @@ class MyAnimeRollProvider : MainAPI() {
         }
 
         // Resolve all HubCloud links in parallel
-        hubTargets.entries.toList().apmap { (hubUrl, meta) ->
+        hubTargets.entries.toList().amap { (hubUrl, meta) ->
             val (qLabel, hubReferer) = meta
             var resolvedThis = false
             try {
@@ -371,7 +371,7 @@ class MyAnimeRollProvider : MainAPI() {
                 RegexOption.IGNORE_CASE
             ).findAll(scopeHtml).map { it.groupValues[1].trim() }.distinct().toList()
 
-            otherLinks.apmap { link ->
+            otherLinks.amap { link ->
                 try {
                     if (loadExtractor(link, data, subtitleCallback, callback)) {
                         found = true
